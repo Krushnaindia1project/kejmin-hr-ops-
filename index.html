@@ -1,25 +1,69 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#1d4f9f" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0f1724" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#1E3A8A" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="google-site-verification" content="XbKn4QPLC7RKGiIvG5H42fLM8u4wO2FQbaVNwDbKjyk" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <script>
+      (function () {
+        try {
+          var hasSession = !!localStorage.getItem('kj');
+          var t = hasSession && localStorage.getItem('kjtheme') === 'dark' ? 'dark' : 'light';
+          var r = document.documentElement;
+          r.dataset.theme = t;
+          if (t === 'dark') {
+            r.classList.add('dark');
+            var cs = document.querySelector('meta[name="color-scheme"]');
+            if (cs) cs.setAttribute('content', 'dark');
+            var tc = document.querySelector('meta[name="theme-color"]');
+            if (tc) tc.setAttribute('content', '#091022');
+            var sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+            if (sb) sb.setAttribute('content', 'black-translucent');
+          } else {
+            r.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <title>KEJMIN OPS – KEJ Mineral</title>
     <meta name="description" content="Operations, workflow tasks, KPI scoring, attendance, roles, and audit log platform for KEJ Minerals Private Limited." />
     <meta property="og:title" content="KEJMIN OPS – KEJ Mineral" />
-    <meta property="og:description" content="Tasks, approvals, attendance and scores for the Bengaluru office, Plant 1 and Plant 2, kept in one place." />
+    <meta property="og:description" content="Operations, workflow tasks, KPI scoring, attendance, roles, and audit log platform for KEJ Minerals Private Limited." />
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="KEJMIN OPS – KEJ Mineral" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="KEJMIN OPS – KEJ Mineral" />
+    <meta name="twitter:description" content="Operations, workflow tasks, KPI scoring, attendance, roles, and audit log platform for KEJ Minerals Private Limited." />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "KEJMIN OPS – KEJ Mineral",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "All",
+        "description": "Operations, workflow tasks, KPI scoring, attendance, roles, and audit log platform for KEJ Minerals Private Limited."
+      }
+    </script>
+    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      />
+    </noscript>
   </head>
   <body>
     <div id="root"></div>

@@ -28,7 +28,9 @@ import {
   AuditCategory,
   AuditLogEntry,
   BOOTSTRAP_ADMIN_EMAIL,
+  BUILTIN_ROLE_DEFAULT_PERMS,
   CalendarTodo,
+  canEditTaskRole,
   canManageTargetRole,
   canManageUser,
   DirectoryEntry,
@@ -69,6 +71,11 @@ import {
   todayStr,
   verifyPassword,
 } from '../utils/crypto';
+import {
+  normalizeIndianPhone,
+  removeUserFromRtdb,
+  syncUserPhoneToRtdb,
+} from './whatsappService';
 
 export interface OrgSubscriptions {
   onDirectory: (items: DirectoryEntry[]) => void;
@@ -171,6 +178,126 @@ export function subscribeAuditLog(
     (err) => {
       handleFirestoreError(err, OperationType.LIST, 'auditLog');
     }
+  );
+}
+
+export function subscribeCoreOrgData(subs: {
+  onDirectory: (items: DirectoryEntry[]) => void;
+  onRoles: (items: RoleDefinition[]) => void;
+  onBranches: (items: OrgUnit[]) => void;
+  onLocations: (items: OrgUnit[]) => void;
+  onTasks: (items: TaskDoc[]) => void;
+  onAttendance: (items: AttendanceRecord[]) => void;
+  onNotifications: (items: NotificationDoc[]) => void;
+  onSettings: (settings: AttendanceSettings | null) => void;
+}): Unsubscribe {
+  const unsubs: Unsubscribe[] = [];
+  const subCol = <T,>(name: string, cb: (items: T[]) => void) => {
+    const q = query(collection(db, name), where('orgId', '==', ORG_ID));
+    unsubs.push(
+      onSnapshot(
+        q,
+        (snap) => cb(snap.docs.map((d) => d.data() as T)),
+        (err) => handleFirestoreError(err, OperationType.LIST, name)
+      )
+    );
+  };
+
+  subCol<DirectoryEntry>('directory', subs.onDirectory);
+  subCol<RoleDefinition>('roles', subs.onRoles);
+  subCol<OrgUnit>('branches', subs.onBranches);
+  subCol<OrgUnit>('locations', subs.onLocations);
+  subCol<TaskDoc>('tasks', subs.onTasks);
+  subCol<AttendanceRecord>('attendance', subs.onAttendance);
+  subCol<NotificationDoc>('notifications', subs.onNotifications);
+
+  const settingsRef = doc(db, 'settings', 'attendance');
+  unsubs.push(
+    onSnapshot(
+      settingsRef,
+      (snap) => {
+        subs.onSettings(snap.exists() ? (snap.data() as AttendanceSettings) : null);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, 'settings/attendance');
+      }
+    )
+  );
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export function subscribeSecondaryOrgData(subs: {
+  onScoreEvents: (items: ScoreEvent[]) => void;
+  onHolidays: (items: Holiday[]) => void;
+  onSupportTickets: (items: SupportTicketDoc[]) => void;
+}): Unsubscribe {
+  const unsubs: Unsubscribe[] = [];
+  const subCol = <T,>(name: string, cb: (items: T[]) => void) => {
+    const q = query(collection(db, name), where('orgId', '==', ORG_ID));
+    unsubs.push(
+      onSnapshot(
+        q,
+        (snap) => cb(snap.docs.map((d) => d.data() as T)),
+        (err) => handleFirestoreError(err, OperationType.LIST, name)
+      )
+    );
+  };
+
+  subCol<ScoreEvent>('scoreEvents', subs.onScoreEvents);
+  subCol<Holiday>('holidays', subs.onHolidays);
+  subCol<SupportTicketDoc>('supportTickets', subs.onSupportTickets);
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export function subscribeShareFolderData(subs: {
+  onSharedFolders: (items: SharedFolderDoc[]) => void;
+  onSharedFiles: (items: SharedFileDoc[]) => void;
+}): Unsubscribe {
+  const unsubs: Unsubscribe[] = [];
+  const subCol = <T,>(name: string, cb: (items: T[]) => void) => {
+    const q = query(collection(db, name), where('orgId', '==', ORG_ID));
+    unsubs.push(
+      onSnapshot(
+        q,
+        (snap) => cb(snap.docs.map((d) => d.data() as T)),
+        (err) => handleFirestoreError(err, OperationType.LIST, name)
+      )
+    );
+  };
+
+  subCol<SharedFolderDoc>('sharedFolders', subs.onSharedFolders);
+  subCol<SharedFileDoc>('sharedFiles', subs.onSharedFiles);
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export function subscribeWorkflowPaths(
+  onPaths: (items: WorkflowPath[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'paths'), where('orgId', '==', ORG_ID));
+  return onSnapshot(
+    q,
+    (snap) => onPaths(snap.docs.map((d) => d.data() as WorkflowPath)),
+    (err) => handleFirestoreError(err, OperationType.LIST, 'paths')
+  );
+}
+
+export function subscribeCalendarTodos(
+  onCalendarTodos: (items: CalendarTodo[]) => void
+): Unsubscribe {
+  const q = query(collection(db, 'calendarTodos'), where('orgId', '==', ORG_ID));
+  return onSnapshot(
+    q,
+    (snap) => onCalendarTodos(snap.docs.map((d) => d.data() as CalendarTodo)),
+    (err) => handleFirestoreError(err, OperationType.LIST, 'calendarTodos')
   );
 }
 
@@ -414,6 +541,11 @@ export async function seedOrganizationDataIfNeeded(firebaseUser: User): Promise<
   try {
     const settingsSnap = await getDoc(doc(db, 'settings', 'attendance'));
     if (settingsSnap.exists()) {
+      try {
+        localStorage.setItem('kj_org_seeded_v1', '1');
+      } catch {
+        // ignore storage errors
+      }
       // Ensure bootstrap admin record exists & purge any legacy demo data once
       if (isBootstrapAdmin) {
         const admSnap = await getDoc(doc(db, 'admins', firebaseUser.uid));
@@ -498,12 +630,12 @@ export async function seedOrganizationDataIfNeeded(firebaseUser: User): Promise<
 
   // 5. Built-in Roles
   const rolesData = [
-    { roleId: 'role_developer', name: 'Developer', branchScope: 'All', locationScope: 'All', permissions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], builtin: true },
-    { roleId: 'role_owner', name: 'Company Owner', branchScope: 'All', locationScope: 'All', permissions: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], builtin: true },
-    { roleId: 'role_finalizer', name: 'Finalizer', branchScope: 'All', locationScope: 'Bengaluru Office', permissions: [0, 2, 3, 4, 9], builtin: true },
-    { roleId: 'role_auditor', name: 'Auditor', branchScope: 'All', locationScope: 'Bengaluru Office', permissions: [2, 3, 4, 9], builtin: true },
-    { roleId: 'role_coordinator', name: 'Process Coordinator', branchScope: 'Own branch', locationScope: 'Bengaluru Office', permissions: [0, 9], builtin: true },
-    { roleId: 'role_plant', name: 'Plant Staff', branchScope: 'Plant Coordination', locationScope: 'Plant 1, Plant 2', permissions: [0, 9], builtin: true },
+    { roleId: 'role_developer', name: 'Developer', branchScope: 'All', locationScope: 'All', permissions: BUILTIN_ROLE_DEFAULT_PERMS['Developer'], builtin: true },
+    { roleId: 'role_owner', name: 'Company Owner', branchScope: 'All', locationScope: 'All', permissions: BUILTIN_ROLE_DEFAULT_PERMS['Company Owner'], builtin: true },
+    { roleId: 'role_finalizer', name: 'Finalizer', branchScope: 'All', locationScope: 'Bengaluru Office', permissions: BUILTIN_ROLE_DEFAULT_PERMS['Finalizer'], builtin: true },
+    { roleId: 'role_auditor', name: 'Auditor', branchScope: 'All', locationScope: 'Bengaluru Office', permissions: BUILTIN_ROLE_DEFAULT_PERMS['Auditor'], builtin: true },
+    { roleId: 'role_coordinator', name: 'Process Coordinator', branchScope: 'Own branch', locationScope: 'Bengaluru Office', permissions: BUILTIN_ROLE_DEFAULT_PERMS['Process Coordinator'], builtin: true },
+    { roleId: 'role_plant', name: 'Plant Staff', branchScope: 'Plant Coordination', locationScope: 'Plant 1, Plant 2', permissions: BUILTIN_ROLE_DEFAULT_PERMS['Plant Staff'], builtin: true },
   ];
   rolesData.forEach((r) => {
     batch1.set(doc(db, 'roles', r.roleId), {
@@ -569,6 +701,11 @@ export async function seedOrganizationDataIfNeeded(firebaseUser: User): Promise<
 
   try {
     await batch1.commit();
+    try {
+      localStorage.setItem('kj_org_seeded_v1', '1');
+    } catch {
+      // ignore storage errors
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'seed_core_config');
   }
@@ -1205,6 +1342,9 @@ export async function updateTaskDetails(params: {
   actor: DirectoryEntry;
 }): Promise<void> {
   const { task, title, branch, location, priority, dueAt, path, actor, holidays = [] } = params;
+  if (!canEditTaskRole(actor.role)) {
+    throw new Error('Only Auditor, Company Owner, or Developer can edit tasks.');
+  }
   const cleanTitle = title.trim().slice(0, 160);
   if (!cleanTitle) throw new Error('Task title is required.');
   const cleanPath = path.filter(Boolean).slice(0, 12);
@@ -1722,6 +1862,63 @@ export async function updateRoleRecord(params: {
   });
 }
 
+/**
+ * One-time migration helper for Developer sessions: adds new app-option permissions
+ * (indices 10..13: Tickets, Mail update, View Reports, View Blueprint) to existing
+ * built-in roles without overwriting any existing 0..9 permission toggles.
+ */
+export async function syncBuiltInRoleAppPermissions(params: {
+  actor: DirectoryEntry;
+  roles: RoleDefinition[];
+}): Promise<boolean> {
+  const { actor, roles } = params;
+  if (!isDeveloperRole(actor.role) || roles.length === 0) return false;
+
+  const batch = writeBatch(db);
+  let updatesCount = 0;
+
+  for (const r of roles) {
+    if (!r.builtin) continue;
+    const defaults = BUILTIN_ROLE_DEFAULT_PERMS[r.name];
+    if (!defaults) continue;
+    const newModulePerms = defaults.filter((p) => p >= 10);
+    const existing = Array.isArray(r.permissions) ? r.permissions : [];
+    const merged = Array.from(new Set([...existing, ...newModulePerms]))
+      .filter((p) => Number.isInteger(p) && p >= 0 && p < PERMISSIONS.length)
+      .sort((a, b) => a - b);
+
+    const changed =
+      merged.length !== existing.length ||
+      merged.some((val, idx) => existing[idx] !== val);
+
+    if (changed) {
+      batch.update(doc(db, 'roles', r.roleId), {
+        permissions: merged,
+        updatedAt: serverTimestamp(),
+      });
+      updatesCount++;
+    }
+  }
+
+  if (updatesCount > 0) {
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'roles/v2_sync');
+    }
+  }
+
+  await logAuditEvent({
+    actor: actor.name,
+    actorUserId: actor.empId,
+    category: 'Role',
+    action: `synchronized app option permissions across ${updatesCount} built-in role(s)`,
+    target: 'roles_v2_sync',
+  });
+
+  return updatesCount > 0;
+}
+
 // ===== USER MANAGEMENT & PROFILE =====
 
 export async function adminCreateUser(params: {
@@ -1731,6 +1928,7 @@ export async function adminCreateUser(params: {
   role: string;
   branch: string;
   location: string;
+  phone?: string;
   actor: DirectoryEntry;
 }): Promise<void> {
   if (!canManageTargetRole(params.actor.role, params.role)) {
@@ -1739,6 +1937,7 @@ export async function adminCreateUser(params: {
 
   const empId = params.empId.trim().toLowerCase();
   const docId = safeDocId(empId);
+  const normalizedPhone = normalizeIndianPhone(params.phone);
   const provisioned = await provisionEmployeeAuthAccount(empId, params.password, 1);
 
   const salt = generateSalt();
@@ -1767,7 +1966,8 @@ export async function adminCreateUser(params: {
     docId,
     authUid: provisioned.uid,
     email: provisioned.email,
-    phone: '',
+    phone: normalizedPhone,
+    whatsappPhone: normalizedPhone,
     passwordHash,
     passwordSalt: salt,
     twoStepEnabled: ['Developer', 'Company Owner'].includes(params.role),
@@ -1806,6 +2006,16 @@ export async function adminCreateUser(params: {
     handleFirestoreError(error, OperationType.CREATE, `directory/${docId}`);
   }
 
+  await syncUserPhoneToRtdb({
+    userId: docId,
+    empId,
+    name: params.name.trim().slice(0, 100),
+    email: provisioned.email,
+    department: params.branch.slice(0, 60),
+    role: params.role.slice(0, 60),
+    rawPhone: normalizedPhone,
+  }).catch((err) => console.error('RTDB user phone sync failed on create:', err));
+
   await syncLoginSlotsToServer({ [docId]: provisioned.loginVersion });
 
   await logAuditEvent({
@@ -1823,11 +2033,12 @@ export async function adminUpdateUser(params: {
   role: string;
   branch: string;
   location: string;
+  phone?: string;
   tasks: TaskDoc[];
   directory: DirectoryEntry[];
   actor: DirectoryEntry;
 }): Promise<void> {
-  const { target, name, role, branch, location, tasks, directory, actor } = params;
+  const { target, name, role, branch, location, phone, tasks, directory, actor } = params;
 
   if (!canManageUser(actor, target)) {
     throw new Error('You can only edit users with a role strictly lower than your own.');
@@ -1844,6 +2055,8 @@ export async function adminUpdateUser(params: {
   }
 
   const cleanName = name.trim().slice(0, 100);
+  const hasPhoneParam = typeof phone === 'string';
+  const normalizedPhone = hasPhoneParam ? normalizeIndianPhone(phone) : '';
   const batch = writeBatch(db);
 
   batch.update(doc(db, 'directory', target.docId), {
@@ -1907,11 +2120,30 @@ export async function adminUpdateUser(params: {
     handleFirestoreError(error, OperationType.UPDATE, `directory/${target.docId}`);
   }
 
+  // Sync normalized phone to Firestore /users/{docId} (for Developer/Admin) and always to RTDB /users/{docId}
+  if (hasPhoneParam) {
+    await updateDoc(doc(db, 'users', target.docId), {
+      phone: normalizedPhone,
+      whatsappPhone: normalizedPhone,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+
+    await syncUserPhoneToRtdb({
+      userId: target.docId,
+      empId: target.empId,
+      name: cleanName,
+      department: branch.slice(0, 60),
+      role: role.slice(0, 60),
+      rawPhone: normalizedPhone,
+    }).catch((err) => console.error('RTDB user phone sync failed on update:', err));
+  }
+
   const ch: string[] = [];
   if (target.name !== cleanName) ch.push(`name "${target.name}" to "${cleanName}"`);
   if (target.role !== role) ch.push(`role ${target.role} to ${role}`);
   if (target.branch !== branch) ch.push(`branch ${target.branch} to ${branch}`);
   if (target.location !== location) ch.push(`location ${target.location} to ${location}`);
+  if (hasPhoneParam) ch.push(`WhatsApp phone ${normalizedPhone || 'cleared'}`);
 
   if (ch.length) {
     await logAuditEvent({
@@ -2067,6 +2299,8 @@ export async function adminDeleteUser(params: {
     handleFirestoreError(error, OperationType.DELETE, `directory/${params.target.docId}`);
   }
 
+  await removeUserFromRtdb(params.target.docId).catch(() => {});
+
   await logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
@@ -2083,6 +2317,7 @@ export async function updateOwnProfile(params: {
   designation: string;
 }): Promise<void> {
   const cleanName = params.name.trim().slice(0, 100);
+  const normalizedPhone = normalizeIndianPhone(params.phone);
   const batch = writeBatch(db);
 
   batch.update(doc(db, 'directory', params.me.docId), {
@@ -2092,7 +2327,8 @@ export async function updateOwnProfile(params: {
   });
 
   batch.update(doc(db, 'users', params.me.docId), {
-    phone: params.phone.trim().slice(0, 30),
+    phone: normalizedPhone,
+    whatsappPhone: normalizedPhone,
     updatedAt: serverTimestamp(),
   });
 
@@ -2101,6 +2337,15 @@ export async function updateOwnProfile(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `directory/${params.me.docId}`);
   }
+
+  await syncUserPhoneToRtdb({
+    userId: params.me.docId,
+    empId: params.me.empId,
+    name: cleanName,
+    department: params.me.branch,
+    role: params.me.role,
+    rawPhone: normalizedPhone,
+  }).catch((err) => console.error('RTDB user phone sync failed on profile update:', err));
 
   await logAuditEvent({
     actor: cleanName,
@@ -2336,13 +2581,13 @@ export async function createSharedFolderRecord(params: {
     handleFirestoreError(error, OperationType.CREATE, `sharedFolders/${folderId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
     category: 'Upload',
-    action: `created shared folder "${cleanName}" (${params.accessScope} access${params.driveFolderId ? ', synced to Google Drive' : ''})`,
+    action: `created shared folder "${cleanName}" (${params.accessScope} access, Firebase Storage)`,
     target: folderId,
-  });
+  }).catch(() => {});
 
   return folderId;
 }
@@ -2385,7 +2630,7 @@ export async function updateSharedFolderRecord(params: {
     handleFirestoreError(error, OperationType.UPDATE, `sharedFolders/${params.folder.folderId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
     category: 'Upload',
@@ -2393,7 +2638,7 @@ export async function updateSharedFolderRecord(params: {
     target: params.folder.folderId,
     before: `${params.folder.name} (${params.folder.accessScope})`,
     after: `${cleanName} (${params.accessScope})`,
-  });
+  }).catch(() => {});
 }
 
 export async function deleteSharedFolderRecord(params: {
@@ -2406,7 +2651,7 @@ export async function deleteSharedFolderRecord(params: {
     handleFirestoreError(error, OperationType.DELETE, `sharedFolders/${params.folder.folderId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
     category: 'Delete',
@@ -2414,10 +2659,11 @@ export async function deleteSharedFolderRecord(params: {
     target: params.folder.folderId,
     before: params.folder.name,
     after: 'deleted',
-  });
+  }).catch(() => {});
 }
 
 export async function createSharedFileRecord(params: {
+  fileId?: string;
   folderId: string;
   name: string;
   mimeType: string;
@@ -2436,17 +2682,16 @@ export async function createSharedFileRecord(params: {
 }): Promise<string> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated');
-  const fileId = randomId('shf');
+  const rawFileId = (params.fileId || '').trim();
+  const fileId = /^[a-zA-Z0-9_-]{4,64}$/.test(rawFileId) ? rawFileId : randomId('shf');
   const cleanName = String(params.name ?? '').trim().slice(0, 200);
   if (!cleanName) throw new Error('Uploaded file name is missing.');
   const cleanDriveFileId = String(params.driveFileId ?? '').trim().slice(0, 128);
-  if (!cleanDriveFileId) throw new Error('Google Drive file ID is missing from upload response.');
+  if (!cleanDriveFileId) throw new Error('Storage file reference is missing from upload response.');
   const cleanWebView =
-    String(params.webViewLink ?? '').trim().slice(0, 600) ||
-    `https://drive.google.com/file/d/${cleanDriveFileId}/view`;
+    String(params.webViewLink ?? '').trim().slice(0, 1000) || cleanDriveFileId;
   const cleanWebContent =
-    String(params.webContentLink ?? '').trim().slice(0, 600) ||
-    `https://drive.google.com/uc?id=${cleanDriveFileId}&export=download`;
+    String(params.webContentLink ?? '').trim().slice(0, 1000) || cleanWebView;
   const allowedEmpIds =
     params.accessScope === 'selected'
       ? Array.from(new Set((params.allowedEmpIds || []).filter(Boolean))).slice(0, 50)
@@ -2480,13 +2725,13 @@ export async function createSharedFileRecord(params: {
     handleFirestoreError(error, OperationType.CREATE, `sharedFiles/${fileId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: String(params.actor?.name ?? 'User'),
     actorUserId: String(params.actor?.empId ?? ''),
     category: 'Upload',
-    action: `uploaded "${cleanName}" to Google Drive Share Folder (${params.category} · ${params.accessScope} access)`,
+    action: `uploaded "${cleanName}" to Firebase Storage Share Folder (${params.category} · ${params.accessScope} access)`,
     target: fileId,
-  });
+  }).catch(() => {});
 
   return fileId;
 }
@@ -2504,6 +2749,9 @@ export async function updateSharedFileRecord(params: {
   allowDownload: boolean;
   sizeBytes?: number;
   mimeType?: string;
+  driveFileId?: string;
+  webViewLink?: string;
+  webContentLink?: string;
   actor: DirectoryEntry;
 }): Promise<void> {
   const cleanName = params.name.trim().slice(0, 200);
@@ -2531,6 +2779,15 @@ export async function updateSharedFileRecord(params: {
   if (typeof params.mimeType === 'string' && params.mimeType.trim()) {
     updatePayload.mimeType = params.mimeType.trim().slice(0, 120);
   }
+  if (typeof params.driveFileId === 'string' && params.driveFileId.trim()) {
+    updatePayload.driveFileId = params.driveFileId.trim().slice(0, 128);
+  }
+  if (typeof params.webViewLink === 'string' && params.webViewLink.trim()) {
+    updatePayload.webViewLink = params.webViewLink.trim().slice(0, 1000);
+  }
+  if (typeof params.webContentLink === 'string' && params.webContentLink.trim()) {
+    updatePayload.webContentLink = params.webContentLink.trim().slice(0, 1000);
+  }
 
   try {
     await updateDoc(doc(db, 'sharedFiles', params.file.fileId), updatePayload);
@@ -2538,7 +2795,7 @@ export async function updateSharedFileRecord(params: {
     handleFirestoreError(error, OperationType.UPDATE, `sharedFiles/${params.file.fileId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
     category: 'Upload',
@@ -2546,7 +2803,7 @@ export async function updateSharedFileRecord(params: {
     target: params.file.fileId,
     before: `${params.file.name} (${params.file.accessScope})`,
     after: `${cleanName} (${params.accessScope})`,
-  });
+  }).catch(() => {});
 }
 
 export async function deleteSharedFileRecord(params: {
@@ -2560,15 +2817,15 @@ export async function deleteSharedFileRecord(params: {
     handleFirestoreError(error, OperationType.DELETE, `sharedFiles/${params.file.fileId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
     category: 'Delete',
-    action: `deleted shared file "${params.file.name}"${params.removedFromDrive ? ' (also removed from Google Drive)' : ' (removed from Share Folder index)'}`,
+    action: `deleted shared file "${params.file.name}"${params.removedFromDrive ? ' (removed from Firebase Storage)' : ' (removed from Share Folder index)'}`,
     target: params.file.fileId,
     before: params.file.name,
     after: 'deleted',
-  });
+  }).catch(() => {});
 }
 
 // ===== DEVELOPER DATA RESET (START FRESH FROM SCRATCH) =====

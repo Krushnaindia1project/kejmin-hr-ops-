@@ -1,0 +1,3147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shared Drives — File Explorer</title>
+  <style>
+    /* ==========================================================================
+       MODERN WINDOWS 11 FLUENT FILE EXPLORER DESIGN TOKENS & RESET
+       ========================================================================== */
+    :root {
+      --bg-window: #f8fafc;
+      --bg-surface: #ffffff;
+      --bg-titlebar: #f1f5f9;
+      --bg-toolbar: #ffffff;
+      --bg-address: #f1f5f9;
+      --bg-address-hover: #e2e8f0;
+      --bg-hover: #f1f5f9;
+      --border-hover: #cbd5e1;
+      --bg-selected: #eff6ff;
+      --border-selected: #93c5fd;
+      --bg-subtle: #f1f5f9;
+      --border-light: #e2e8f0;
+      --border-med: #cbd5e1;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent-blue: #2563eb;
+      --accent-blue-hover: #1d4ed8;
+      --section-header-blue: #1e293b;
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+      --shadow-card-hover: 0 8px 20px -4px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+      --shadow-flyout: 0 12px 32px -4px rgba(15, 23, 42, 0.14), 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+      --font-win: "Inter", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      font-family: var(--font-win);
+      font-size: 13px;
+      color: var(--text-primary);
+      background-color: var(--bg-window);
+      overflow: hidden;
+    }
+
+    /* Main Application Shell */
+    .explorer-app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      background: var(--bg-window);
+    }
+
+    /* ==========================================================================
+       1. TOP NAVIGATION & BREADCRUMB ADDRESS BAR (MODERN FLUENT STYLE)
+       ========================================================================== */
+    .nav-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 18px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-light);
+      min-height: 56px;
+      flex-wrap: wrap;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+      z-index: 10;
+    }
+
+    .nav-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .nav-btn {
+      width: 34px;
+      height: 34px;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .nav-btn:hover:not(:disabled) {
+      background-color: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+
+    .nav-btn:active:not(:disabled) {
+      background-color: #e2e8f0;
+      transform: scale(0.96);
+    }
+
+    .nav-btn:disabled {
+      color: #cbd5e1;
+      cursor: default;
+    }
+
+    /* Address Bar Pill */
+    .address-bar-wrapper {
+      flex: 1;
+      min-width: 200px;
+      height: 36px;
+      background-color: var(--bg-address);
+      border-radius: 10px;
+      border: 1px solid var(--border-light);
+      display: flex;
+      align-items: center;
+      padding: 0 10px;
+      position: relative;
+      transition: all 0.16s ease;
+    }
+
+    .address-bar-wrapper:hover {
+      background-color: #eef2f6;
+      border-color: var(--border-med);
+    }
+
+    .address-bar-wrapper.editing {
+      background-color: #ffffff;
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+
+    .breadcrumbs-container {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex: 1;
+      height: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .breadcrumbs-container::-webkit-scrollbar {
+      display: none;
+    }
+
+    .crumb-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+      color: var(--text-secondary);
+      transition: background-color 0.12s ease;
+    }
+
+    .crumb-icon:hover {
+      background-color: rgba(15, 23, 42, 0.06);
+      color: var(--text-primary);
+    }
+
+    .crumb-sep {
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      padding: 0 2px;
+      flex-shrink: 0;
+    }
+
+    .crumb-item {
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 13px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: all 0.12s ease;
+    }
+
+    .crumb-item:hover {
+      background-color: rgba(15, 23, 42, 0.06);
+      color: var(--text-primary);
+    }
+
+    .crumb-item.active {
+      font-weight: 600;
+      color: var(--text-primary);
+      background-color: rgba(255, 255, 255, 0.75);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    .address-input {
+      display: none;
+      width: 100%;
+      height: 100%;
+      border: none;
+      outline: none;
+      background: transparent;
+      font-family: var(--font-win);
+      font-size: 13px;
+      color: var(--text-primary);
+      user-select: text;
+    }
+
+    .address-bar-wrapper.editing .breadcrumbs-container {
+      display: none;
+    }
+
+    .address-bar-wrapper.editing .address-input {
+      display: block;
+    }
+
+    /* Search Input Pill */
+    .search-bar-wrapper {
+      width: 270px;
+      height: 36px;
+      background-color: var(--bg-address);
+      border-radius: 10px;
+      border: 1px solid var(--border-light);
+      display: flex;
+      align-items: center;
+      padding: 0 12px;
+      gap: 8px;
+      transition: all 0.16s ease;
+    }
+
+    .search-bar-wrapper:hover {
+      background-color: #eef2f6;
+      border-color: var(--border-med);
+    }
+
+    .search-bar-wrapper:focus-within {
+      background-color: #ffffff;
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+
+    .search-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      background: transparent;
+      font-family: var(--font-win);
+      font-size: 13px;
+      color: var(--text-primary);
+      user-select: text;
+      min-width: 0;
+    }
+
+    .search-input::placeholder {
+      color: var(--text-secondary);
+    }
+
+    .search-clear-btn {
+      display: none;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      padding: 2px;
+      border-radius: 3px;
+    }
+
+    .search-clear-btn.visible {
+      display: inline-flex;
+    }
+
+    /* ==========================================================================
+       2. MAIN WORKSPACE: FILE AREA + RIGHT DETAILS PANE
+       ========================================================================== */
+    .workspace {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+      position: relative;
+      background-color: var(--bg-window);
+    }
+
+    .content-pane {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: auto;
+      padding: 20px 24px 32px 24px;
+      position: relative;
+    }
+
+    /* Root View: "Shared drives & repositories" Modern Cards */
+    .section-group {
+      margin-bottom: 28px;
+    }
+
+    .section-header {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--section-header-blue);
+      cursor: pointer;
+      padding: 6px 10px;
+      border-radius: 8px;
+      margin-bottom: 14px;
+      transition: background-color 0.14s ease;
+    }
+
+    .section-header:hover {
+      background-color: #e2e8f0;
+    }
+
+    .section-chevron {
+      transition: transform 0.18s ease;
+      color: var(--text-secondary);
+    }
+
+    .section-group.collapsed .section-chevron {
+      transform: rotate(-90deg);
+    }
+
+    .section-group.collapsed .drives-grid {
+      display: none;
+    }
+
+    .drives-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 14px;
+      padding-left: 2px;
+    }
+
+    .drive-card {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 16px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-light);
+      border-radius: 12px;
+      box-shadow: var(--shadow-card);
+      cursor: pointer;
+      transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+      min-height: 76px;
+    }
+
+    .drive-card:hover {
+      background-color: var(--bg-surface);
+      border-color: #cbd5e1;
+      box-shadow: var(--shadow-card-hover);
+      transform: translateY(-2px);
+    }
+
+    .drive-card.selected {
+      background-color: var(--bg-selected);
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 1px var(--accent-blue), var(--shadow-card);
+    }
+
+    .drive-icon-box {
+      width: 50px;
+      height: 46px;
+      position: relative;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #f8fafc;
+      border-radius: 10px;
+      border: 1px solid #f1f5f9;
+    }
+
+    .drive-card.selected .drive-icon-box {
+      background: #ffffff;
+      border-color: #dbeafe;
+    }
+
+    .drive-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .drive-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .drive-bar-track {
+      width: 100%;
+      height: 7px;
+      background-color: #e2e8f0;
+      border: none;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .drive-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+
+    .drive-bar-fill.warning {
+      background: linear-gradient(90deg, #ea580c 0%, #f97316 100%);
+    }
+
+    .drive-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* ==========================================================================
+       4. FOLDER & FILE DETAILS LIST VIEW (MODERN ELEVATED SURFACE)
+       ========================================================================== */
+    .details-table-container {
+      width: 100%;
+      min-width: 620px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-light);
+      border-radius: 12px;
+      box-shadow: var(--shadow-card);
+      padding: 6px 8px 12px 8px;
+    }
+
+    .details-header-row {
+      display: grid;
+      grid-template-columns: minmax(240px, 2.4fr) 165px 190px 95px;
+      align-items: center;
+      height: 36px;
+      border-bottom: 1px solid var(--border-light);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      position: sticky;
+      top: -20px;
+      background: var(--bg-surface);
+      z-index: 5;
+      padding-bottom: 2px;
+    }
+
+    .col-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 28px;
+      padding: 0 12px;
+      border-right: 1px solid #f1f5f9;
+      border-radius: 6px;
+      cursor: pointer;
+      position: relative;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+
+    .col-header:last-child {
+      border-right: none;
+    }
+
+    .col-header:hover {
+      background-color: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .sort-indicator {
+      position: absolute;
+      top: 2px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: var(--accent-blue);
+      line-height: 1;
+      pointer-events: none;
+    }
+
+    .file-list-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      margin-top: 6px;
+    }
+
+    .file-row {
+      display: grid;
+      grid-template-columns: minmax(240px, 2.4fr) 165px 190px 95px;
+      align-items: center;
+      height: 38px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      cursor: default;
+      font-size: 13px;
+      transition: all 0.1s ease;
+    }
+
+    .file-row:hover {
+      background-color: var(--bg-hover);
+      border-color: transparent;
+    }
+
+    .file-row.selected {
+      background-color: var(--bg-selected);
+      border-color: var(--border-selected);
+    }
+
+    .file-row.cut-pending {
+      opacity: 0.5;
+    }
+
+    .cell-name {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 12px;
+      min-width: 0;
+    }
+
+    .item-icon-16 {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .item-label {
+      color: var(--text-primary);
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cell-meta {
+      padding: 0 12px;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cell-size {
+      padding: 0 14px 0 12px;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    /* Inline Rename Input (Modern Style) */
+    .inline-rename-input {
+      flex: 1;
+      min-width: 80px;
+      height: 26px;
+      padding: 0 8px;
+      border: 1px solid var(--accent-blue);
+      border-radius: 6px;
+      background: #ffffff;
+      color: var(--text-primary);
+      font-family: var(--font-win);
+      font-size: 13px;
+      outline: none;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+      user-select: text;
+    }
+
+    /* Form Grid for Drive Modal */
+    .win-form-grid {
+      display: grid;
+      grid-template-columns: 1fr 110px;
+      gap: 12px;
+    }
+
+    .win-field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .win-field-group label {
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+
+    .win-select {
+      width: 100%;
+      height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--border-med);
+      border-radius: 8px;
+      background: #ffffff;
+      font-family: var(--font-win);
+      font-size: 13px;
+      color: var(--text-primary);
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .win-select:focus {
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+
+    /* Tiles / Grid View Option */
+    .tiles-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 12px;
+      padding-top: 4px;
+    }
+
+    .tile-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-light);
+      border-radius: 10px;
+      box-shadow: var(--shadow-card);
+      cursor: default;
+      transition: all 0.14s ease;
+    }
+
+    .tile-card:hover {
+      border-color: #cbd5e1;
+      box-shadow: var(--shadow-card-hover);
+      transform: translateY(-1px);
+    }
+
+    .tile-card.selected {
+      background-color: var(--bg-selected);
+      border-color: var(--accent-blue);
+    }
+
+    .tile-icon-32 {
+      width: 36px;
+      height: 36px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .tile-text {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .tile-name {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tile-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .empty-folder-msg {
+      padding: 48px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13.5px;
+    }
+
+    /* ==========================================================================
+       5. RIGHT-HAND DETAILS / PREVIEW PANE (MODERN INSPECTOR)
+       ========================================================================== */
+    .details-inspector {
+      width: 300px;
+      border-left: 1px solid var(--border-light);
+      background-color: var(--bg-surface);
+      padding: 20px 18px;
+      overflow-y: auto;
+      display: none;
+      flex-direction: column;
+      gap: 18px;
+      flex-shrink: 0;
+    }
+
+    .details-inspector.open {
+      display: flex;
+    }
+
+    .inspector-preview-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 20px 12px;
+      background: #f8fafc;
+      border: 1px solid var(--border-light);
+      border-radius: 12px;
+      gap: 10px;
+    }
+
+    .inspector-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    .inspector-subtitle {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .inspector-actions {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .btn-primary-win {
+      flex: 1;
+      height: 34px;
+      background-color: var(--accent-blue);
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      font-family: var(--font-win);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-primary-win:hover {
+      background-color: var(--accent-blue-hover);
+    }
+
+    .btn-primary-win:active {
+      transform: scale(0.98);
+    }
+
+    .btn-secondary-win {
+      flex: 1;
+      height: 34px;
+      background-color: #ffffff;
+      color: var(--text-primary);
+      border: 1px solid var(--border-med);
+      border-radius: 8px;
+      font-family: var(--font-win);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 0.15s ease;
+    }
+
+    .btn-secondary-win:hover {
+      background-color: var(--bg-subtle);
+    }
+
+    .inspector-meta-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border-top: 1px solid var(--border-light);
+      padding-top: 14px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .meta-key {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .meta-val {
+      font-size: 12.5px;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    /* ==========================================================================
+       6. BOTTOM STATUS BAR
+       ========================================================================== */
+    .status-bar {
+      height: 32px;
+      background-color: var(--bg-surface);
+      border-top: 1px solid var(--border-light);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .status-sep {
+      width: 1px;
+      height: 12px;
+      background-color: var(--border-med);
+    }
+
+    .status-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .status-view-btn {
+      width: 24px;
+      height: 22px;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      color: var(--text-secondary);
+      transition: all 0.12s ease;
+    }
+
+    .status-view-btn.active {
+      background-color: var(--bg-selected);
+      border-color: var(--border-selected);
+      color: var(--accent-blue);
+    }
+
+    /* ==========================================================================
+       7. DROPDOWN MENUS, CONTEXT MENU, MODALS & TOAST NOTIFICATIONS
+       ========================================================================== */
+    .flyout-menu {
+      position: fixed;
+      min-width: 205px;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border-light);
+      border-radius: 10px;
+      box-shadow: var(--shadow-flyout);
+      padding: 6px;
+      z-index: 1000;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .flyout-menu.open {
+      display: flex;
+    }
+
+    .menu-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 11px;
+      border-radius: 6px;
+      font-size: 13px;
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background-color 0.1s ease;
+    }
+
+    .menu-item:hover {
+      background-color: var(--bg-subtle);
+    }
+
+    .menu-item.danger {
+      color: #dc2626;
+    }
+
+    .menu-item.danger:hover {
+      background-color: #fef2f2;
+    }
+
+    .menu-item-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .menu-shortcut {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .menu-sep {
+      height: 1px;
+      background-color: var(--border-light);
+      margin: 4px 6px;
+    }
+
+    /* Modal Overlay */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.4);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 2000;
+      padding: 16px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .win-modal {
+      width: 100%;
+      max-width: 450px;
+      background: #ffffff;
+      border: 1px solid var(--border-light);
+      border-radius: 14px;
+      box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.25);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .win-modal.preview-modal {
+      max-width: 700px;
+    }
+
+    .modal-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border-light);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #ffffff;
+    }
+
+    .modal-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .modal-close {
+      width: 30px;
+      height: 30px;
+      border: none;
+      background: transparent;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      transition: all 0.12s ease;
+    }
+
+    .modal-close:hover {
+      background: #fee2e2;
+      color: #dc2626;
+    }
+
+    .modal-body {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .win-input {
+      width: 100%;
+      height: 36px;
+      padding: 0 12px;
+      border: 1px solid var(--border-med);
+      border-radius: 8px;
+      font-family: var(--font-win);
+      font-size: 13px;
+      outline: none;
+      user-select: text;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .win-input:focus {
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+
+    .share-link-box {
+      display: flex;
+      gap: 8px;
+    }
+
+    .preview-content-area {
+      background: #f8fafc;
+      border: 1px solid var(--border-light);
+      border-radius: 10px;
+      padding: 16px;
+      max-height: 350px;
+      overflow-y: auto;
+      font-size: 13px;
+      line-height: 1.55;
+      user-select: text;
+    }
+
+    .preview-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #ffffff;
+      font-size: 12.5px;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .preview-table th, .preview-table td {
+      border: 1px solid var(--border-light);
+      padding: 8px 10px;
+      text-align: left;
+    }
+
+    .preview-table th {
+      background: #f1f5f9;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .modal-footer {
+      padding: 14px 20px;
+      background: #f8fafc;
+      border-top: 1px solid var(--border-light);
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    .modal-footer .btn-primary-win,
+    .modal-footer .btn-secondary-win {
+      flex: 0 0 auto;
+      padding: 0 18px;
+    }
+
+    /* Toast Notification */
+    .win-toast {
+      position: fixed;
+      bottom: 44px;
+      right: 20px;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.3);
+      z-index: 3000;
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    .win-toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Responsive Adjustments */
+    @media (max-width: 768px) {
+      .search-bar-wrapper {
+        width: 100%;
+        order: 3;
+      }
+      .details-inspector {
+        position: absolute;
+        right: 0;
+        top: 0;
+        bottom: 0;
+        z-index: 50;
+        box-shadow: -6px 0 20px rgba(0, 0, 0, 0.12);
+      }
+      .cmd-label-hide-sm {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+
+<div class="explorer-app" id="explorerApp">
+  <!-- ======================================================================
+       1. TOP NAVIGATION & BREADCRUMB ADDRESS BAR
+       ====================================================================== -->
+  <header class="nav-header">
+    <div class="nav-controls">
+      <button class="nav-btn" id="btnBack" title="Back (Alt + Left Arrow)" disabled>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <path d="M14 8H2.5M2.5 8L7.5 3M2.5 8L7.5 13" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button class="nav-btn" id="btnForward" title="Forward (Alt + Right Arrow)" disabled>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <path d="M2 8H13.5M13.5 8L8.5 3M13.5 8L8.5 13" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button class="nav-btn" id="btnUp" title="Up to parent folder" disabled>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <path d="M8 14V2.5M8 2.5L3 7.5M8 2.5L13 7.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button class="nav-btn" id="btnRefresh" title="Refresh (F5)">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <path d="M13.5 8A5.5 5.5 0 1 1 11.8 4.05M13.5 2.5V5.5H10.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Windows 11 Breadcrumb Address Bar -->
+    <div class="address-bar-wrapper" id="addressBarWrapper" title="Click empty space to edit path">
+      <div class="breadcrumbs-container" id="breadcrumbsContainer"></div>
+      <input type="text" class="address-input" id="addressInput" spellcheck="false" />
+    </div>
+
+    <!-- Live Folder Search Box -->
+    <div class="search-bar-wrapper">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="color:#5c5c5c;flex-shrink:0;">
+        <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M11 11L14.5 14.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+      </svg>
+      <input type="text" class="search-input" id="searchInput" placeholder="Search Shared Drives" />
+      <button class="search-clear-btn" id="searchClearBtn" title="Clear search">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+          <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ======================================================================
+       2. MAIN WORKSPACE: CONTENT AREA + DETAILS INSPECTOR
+       ====================================================================== -->
+  <main class="workspace">
+    <div class="content-pane" id="contentPane">
+      <!-- Dynamic Drives Grid or Details/Tiles File List renders here -->
+    </div>
+
+    <!-- Right-hand Windows 11 Details / Preview Inspector -->
+    <aside class="details-inspector" id="detailsInspector">
+      <div class="inspector-preview-box">
+        <div id="inspectorIcon"></div>
+        <div class="inspector-title" id="inspectorTitle">Shared Drives</div>
+        <div class="inspector-subtitle" id="inspectorSubtitle">Select a folder or file to view properties</div>
+      </div>
+
+      <div class="inspector-actions" id="inspectorActions" style="display:none;">
+        <button class="btn-primary-win" id="inspectorOpenBtn">Open</button>
+        <button class="btn-secondary-win" id="inspectorShareBtn">Share</button>
+      </div>
+
+      <div class="inspector-meta-list" id="inspectorMetaList"></div>
+    </aside>
+  </main>
+
+  <!-- ======================================================================
+       4. BOTTOM STATUS BAR
+       ====================================================================== -->
+  <footer class="status-bar">
+    <div class="status-left">
+      <span id="statusItemCount">4 items</span>
+      <span class="status-sep" id="statusSelSep" style="display:none;"></span>
+      <span id="statusSelectedInfo" style="display:none;"></span>
+    </div>
+    <div class="status-right">
+      <button class="status-view-btn active" id="statusDetailsBtn" title="Details view">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+          <path d="M2 4H14M2 8H14M2 12H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <button class="status-view-btn" id="statusTilesBtn" title="Tiles / Grid view">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+          <rect x="2.5" y="2.5" width="4.5" height="4.5" stroke="currentColor" stroke-width="1.3"/>
+          <rect x="9" y="2.5" width="4.5" height="4.5" stroke="currentColor" stroke-width="1.3"/>
+          <rect x="2.5" y="9" width="4.5" height="4.5" stroke="currentColor" stroke-width="1.3"/>
+          <rect x="9" y="9" width="4.5" height="4.5" stroke="currentColor" stroke-width="1.3"/>
+        </svg>
+      </button>
+    </div>
+  </footer>
+</div>
+
+<!-- Hidden File Input for Realistic Upload Simulation -->
+<input type="file" id="hiddenFileUpload" multiple style="display:none;" />
+
+<!-- ========================================================================
+     FLYOUT MENUS (+ NEW, SORT, VIEW, MORE, AND RIGHT-CLICK CONTEXT MENUS)
+     ======================================================================== -->
+<div class="flyout-menu" id="newMenu">
+  <div class="menu-item" id="actionNewFolder">
+    <div class="menu-item-left">
+      <span id="menuFolderIcon"></span>
+      <span>Folder</span>
+    </div>
+    <span class="menu-shortcut">Ctrl+Shift+N</span>
+  </div>
+  <div class="menu-item" id="actionNewDrive">
+    <div class="menu-item-left">
+      <span id="menuDriveIcon"></span>
+      <span>Shared Drive</span>
+    </div>
+    <span class="menu-shortcut">Ctrl+Shift+D</span>
+  </div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" id="actionUploadFile">
+    <div class="menu-item-left">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+        <path d="M8 11V3M8 3L5 6M8 3L11 6" stroke="#0078D4" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M3 12.5H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+      </svg>
+      <span>Upload files...</span>
+    </div>
+  </div>
+  <div class="menu-item" id="actionNewExcel">
+    <div class="menu-item-left">
+      <span id="menuExcelIcon"></span>
+      <span>Microsoft Excel Worksheet</span>
+    </div>
+  </div>
+</div>
+
+<div class="flyout-menu" id="moreMenu">
+  <div class="menu-item" id="actionResetDemoData">
+    <div class="menu-item-left">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+        <path d="M2.5 8A5.5 5.5 0 1 1 4.2 11.95M2.5 13.5V10.5H5.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>Reset sample drives & folders</span>
+    </div>
+  </div>
+</div>
+
+<div class="flyout-menu" id="sortMenu">
+  <div class="menu-item" data-sort="name"><span>Name</span><span class="sort-check" id="check-name">✓</span></div>
+  <div class="menu-item" data-sort="modified"><span>Date modified</span><span class="sort-check" id="check-modified"></span></div>
+  <div class="menu-item" data-sort="type"><span>Type</span><span class="sort-check" id="check-type"></span></div>
+  <div class="menu-item" data-sort="sizeBytes"><span>Size</span><span class="sort-check" id="check-sizeBytes"></span></div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" data-dir="asc"><span>Ascending</span><span class="sort-check" id="check-asc">✓</span></div>
+  <div class="menu-item" data-dir="desc"><span>Descending</span><span class="sort-check" id="check-desc"></span></div>
+</div>
+
+<div class="flyout-menu" id="viewMenu">
+  <div class="menu-item" data-view="details"><span>Details</span><span id="view-check-details">✓</span></div>
+  <div class="menu-item" data-view="tiles"><span>Tiles / Grid</span><span id="view-check-tiles"></span></div>
+</div>
+
+<div class="flyout-menu" id="contextMenu">
+  <div class="menu-item" id="ctxOpen"><div class="menu-item-left"><strong>Open</strong></div><span class="menu-shortcut">Enter</span></div>
+  <div class="menu-item" id="ctxShare"><div class="menu-item-left"><span>Share link...</span></div></div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" id="ctxCut"><div class="menu-item-left"><span>Cut</span></div><span class="menu-shortcut">Ctrl+X</span></div>
+  <div class="menu-item" id="ctxCopy"><div class="menu-item-left"><span>Copy</span></div><span class="menu-shortcut">Ctrl+C</span></div>
+  <div class="menu-item" id="ctxRename"><div class="menu-item-left"><span>Rename</span></div><span class="menu-shortcut">F2</span></div>
+  <div class="menu-item" id="ctxDownload"><div class="menu-item-left"><span>Download</span></div></div>
+  <div class="menu-sep"></div>
+  <div class="menu-item danger" id="ctxDelete"><div class="menu-item-left"><span>Delete</span></div><span class="menu-shortcut">Del</span></div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" id="ctxProperties"><div class="menu-item-left"><span>Properties / Details</span></div></div>
+</div>
+
+<!-- Blank Area Context Menu (Right-click on empty workspace) -->
+<div class="flyout-menu" id="blankContextMenu">
+  <div class="menu-item" id="blankCtxNewFolder">
+    <div class="menu-item-left">
+      <span id="blankMenuFolderIcon"></span>
+      <span>New Folder</span>
+    </div>
+    <span class="menu-shortcut">Ctrl+Shift+N</span>
+  </div>
+  <div class="menu-item" id="blankCtxNewDrive">
+    <div class="menu-item-left">
+      <span id="blankMenuDriveIcon"></span>
+      <span>New Shared Drive</span>
+    </div>
+  </div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" id="blankCtxPaste">
+    <div class="menu-item-left"><span>Paste</span></div>
+    <span class="menu-shortcut">Ctrl+V</span>
+  </div>
+  <div class="menu-item" id="blankCtxRefresh">
+    <div class="menu-item-left"><span>Refresh</span></div>
+    <span class="menu-shortcut">F5</span>
+  </div>
+  <div class="menu-sep"></div>
+  <div class="menu-item" id="blankCtxResetDemo">
+    <div class="menu-item-left"><span>Reset sample drives & folders</span></div>
+  </div>
+</div>
+
+<!-- ========================================================================
+     MODALS (CREATE / RENAME DRIVE, SHARE LINK, FILE PREVIEW)
+     ======================================================================== -->
+<div class="modal-backdrop" id="driveModalBackdrop">
+  <div class="win-modal">
+    <div class="modal-header">
+      <div class="modal-title" id="driveModalTitle">New Shared Drive</div>
+      <button class="modal-close" onclick="closeModals()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="win-form-grid">
+        <div class="win-field-group">
+          <label for="driveNameInput">Drive Label / Name</label>
+          <input type="text" class="win-input" id="driveNameInput" placeholder="e.g. Logistics & Dispatch" />
+        </div>
+        <div class="win-field-group">
+          <label for="driveLetterInput">Drive Letter</label>
+          <input type="text" class="win-input" id="driveLetterInput" maxlength="3" placeholder="G:" style="text-transform:uppercase;" />
+        </div>
+      </div>
+
+      <div class="win-form-grid" style="grid-template-columns: 1fr 1fr;">
+        <div class="win-field-group">
+          <label for="driveCapacityInput">Total Capacity (GB)</label>
+          <input type="number" class="win-input" id="driveCapacityInput" min="1" max="100000" value="500" />
+        </div>
+        <div class="win-field-group">
+          <label for="driveBadgeSelect">Drive Style / Badge</label>
+          <select class="win-select" id="driveBadgeSelect">
+            <option value="shortcut">Shared Network Drive (Shortcut)</option>
+            <option value="windows">Primary System Drive (Windows)</option>
+            <option value="none">Standard Volume Drive</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary-win" onclick="closeModals()">Cancel</button>
+      <button class="btn-primary-win" id="driveModalConfirmBtn">Create Drive</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="shareModalBackdrop">
+  <div class="win-modal">
+    <div class="modal-header">
+      <div class="modal-title" id="shareModalTitle">Share Folder</div>
+      <button class="modal-close" onclick="closeModals()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:12.5px;color:#5c5c5c;">Anyone in your organization with this link can view or download:</div>
+      <div class="share-link-box">
+        <input type="text" class="win-input" id="shareLinkInput" readonly />
+        <button class="btn-primary-win" style="flex:0 0 90px;" id="copyShareLinkBtn">Copy link</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#5c5c5c;padding-top:4px;">
+        <span>Access level: <strong>Department View & Edit</strong></span>
+        <span style="color:#0078D4;">Active Share</span>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary-win" onclick="closeModals()">Done</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="previewModalBackdrop">
+  <div class="win-modal preview-modal">
+    <div class="modal-header">
+      <div class="modal-title" id="previewModalTitle">File Preview</div>
+      <button class="modal-close" onclick="closeModals()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:#5c5c5c;" id="previewModalMeta"></div>
+      <div class="preview-content-area" id="previewModalBody"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary-win" id="previewShareBtn">Share</button>
+      <button class="btn-primary-win" id="previewDownloadBtn">Download</button>
+    </div>
+  </div>
+</div>
+
+<div class="win-toast" id="winToast"></div>
+
+<script>
+/* ============================================================================
+   1. FILE SYSTEM DATA STRUCTURE & LOCALSTORAGE PERSISTENCE
+   ----------------------------------------------------------------------------
+   To connect this to Firebase Realtime Database or your backend API:
+   - Replace `saveFileSystem()` and `loadFileSystem()` with your Firebase/API calls.
+   ============================================================================ */
+const STORAGE_KEY = 'win11_share_explorer_v2';
+
+const defaultFileSystemData = [
+  // ROOT SHARED DRIVES (Displayed in Windows "Devices and drives" style)
+  {
+    id: 'drive-ops',
+    parentId: 'root',
+    name: 'Operations & MIS (O:)',
+    kind: 'drive',
+    type: 'Shared Network Drive',
+    modified: '30-11-2026 13:43',
+    owner: 'MIS Admin Team',
+    permissions: 'Read / Write (All Plants)',
+    driveMeta: {
+      label: 'Operations & MIS',
+      letter: 'O:',
+      totalGB: 250,
+      freeGB: 142,
+      badge: 'windows',
+      freeText: '142 GB free of 250 GB',
+      usedPercent: 43
+    }
+  },
+  {
+    id: 'drive-lab',
+    parentId: 'root',
+    name: 'Plant & Lab Reports (P:)',
+    kind: 'drive',
+    type: 'Shared Network Drive',
+    modified: '30-11-2026 12:31',
+    owner: 'Quality & Lab Dept',
+    permissions: 'Read / Write (Lab & Ops)',
+    driveMeta: {
+      label: 'Plant & Lab Reports',
+      letter: 'P:',
+      totalGB: 444,
+      freeGB: 422,
+      badge: 'none',
+      freeText: '422 GB free of 444 GB',
+      usedPercent: 5
+    }
+  },
+  {
+    id: 'drive-dispatch',
+    parentId: 'root',
+    name: 'Dispatch & Logistics (D:)',
+    kind: 'drive',
+    type: 'Mapped Share Folder',
+    modified: '28-11-2026 17:39',
+    owner: 'Logistics Control',
+    permissions: 'Read / Write (Dispatch)',
+    driveMeta: {
+      label: 'Dispatch & Logistics',
+      letter: 'D:',
+      totalGB: 487,
+      freeGB: 486,
+      badge: 'shortcut',
+      freeText: '486 GB free of 487 GB',
+      usedPercent: 2
+    }
+  },
+  {
+    id: 'drive-finance',
+    parentId: 'root',
+    name: 'KRISHNA DOC (F:)',
+    kind: 'drive',
+    type: 'Mapped Share Folder',
+    modified: '30-11-2026 10:32',
+    owner: 'Krushna',
+    permissions: 'Full Control (Owner)',
+    driveMeta: {
+      label: 'KRISHNA DOC',
+      letter: 'F:',
+      totalGB: 3.72,
+      freeGB: 2.75,
+      badge: 'shortcut',
+      freeText: '2.75 GB free of 3.72 GB',
+      usedPercent: 26
+    }
+  },
+
+  // INSIDE Operations & MIS (O:)
+  {
+    id: 'f-daily-mis',
+    parentId: 'drive-ops',
+    name: 'Daily MIS Reports',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '30-11-2026 13:43',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'MIS Admin Team',
+    permissions: 'Read / Write'
+  },
+  {
+    id: 'f-plant-logs',
+    parentId: 'drive-ops',
+    name: 'Plant Sample Logs',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '30-11-2026 12:31',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'Quality & Lab Dept',
+    permissions: 'Read / Write'
+  },
+  {
+    id: 'f-dispatch-trackers',
+    parentId: 'drive-ops',
+    name: 'Dispatch Trackers',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '28-11-2026 17:39',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'Logistics Control',
+    permissions: 'Read / Write'
+  },
+  {
+    id: 'f-kpi-eval',
+    parentId: 'drive-ops',
+    name: 'KPI Evaluations',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '28-11-2026 11:31',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'HR & Operations',
+    permissions: 'View Only'
+  },
+  {
+    id: 'f-en-gb',
+    parentId: 'drive-ops',
+    name: 'Templates & SOPs',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '27-11-2026 19:38',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'System Admin',
+    permissions: 'Read Only'
+  },
+  {
+    id: 'file-ops-1',
+    parentId: 'drive-ops',
+    name: 'Nov_2026_Consolidated_MIS.xlsx',
+    kind: 'file',
+    ext: 'xlsx',
+    type: 'Microsoft Excel Worksheet',
+    modified: '30-11-2026 13:43',
+    sizeLabel: '1,842 KB',
+    sizeBytes: 1886208,
+    owner: 'Krushna',
+    permissions: 'Read / Write',
+    previewRows: [
+      ['Date', 'Plant Unit', 'Total Output (MT)', 'Pending Dispatch', 'MIS Status'],
+      ['30-11-2026', 'Unit-01 Bengaluru', '412.5', '18.0', 'Verified'],
+      ['29-11-2026', 'Unit-02 Hosur', '389.0', '12.5', 'Verified'],
+      ['28-11-2026', 'Unit-03 Tumakuru', '445.2', '0.0', 'Closed']
+    ]
+  },
+  {
+    id: 'file-ops-2',
+    parentId: 'drive-ops',
+    name: 'Shift_Handover_Protocol_v4.pdf',
+    kind: 'file',
+    ext: 'pdf',
+    type: 'PDF Document',
+    modified: '27-11-2026 14:41',
+    sizeLabel: '640 KB',
+    sizeBytes: 655360,
+    owner: 'Operations Lead',
+    permissions: 'Read Only',
+    previewText: 'STANDARD OPERATING PROCEDURE — SHIFT HANDOVER & MIS ENTRY\n\n1. All shift supervisors must upload sample verification sheets before 14:00 IST.\n2. Pending dispatch entries older than 24 hours require root-cause remark tagging.\n3. Shared folder permissions are audited every Monday.'
+  },
+  {
+    id: 'file-ops-3',
+    parentId: 'drive-ops',
+    name: 'Vehicle_Gate_Pass_Export.csv',
+    kind: 'file',
+    ext: 'csv',
+    type: 'Microsoft Excel Comma Separated Values File',
+    modified: '27-11-2026 10:32',
+    sizeLabel: '245 KB',
+    sizeBytes: 250880,
+    owner: 'Gate Security MIS',
+    permissions: 'Read / Write',
+    previewRows: [
+      ['GatePassID', 'VehicleNo', 'Transporter', 'EntryTime', 'ExitTime'],
+      ['GP-8841', 'KA-01-HG-4412', 'VRL Logistics', '08:15', '10:42'],
+      ['GP-8842', 'KA-51-AB-9920', 'TCI Freight', '09:05', '11:20']
+    ]
+  },
+
+  // INSIDE Daily MIS Reports
+  {
+    id: 'f-daily-archive',
+    parentId: 'f-daily-mis',
+    name: 'Week_48_Archive',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '28-11-2026 18:52',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'MIS Admin Team',
+    permissions: 'Read / Write'
+  },
+  {
+    id: 'file-mis-1',
+    parentId: 'f-daily-mis',
+    name: '30_Nov_2026_Morning_Shift_MIS.xlsx',
+    kind: 'file',
+    ext: 'xlsx',
+    type: 'Microsoft Excel Worksheet',
+    modified: '30-11-2026 13:15',
+    sizeLabel: '512 KB',
+    sizeBytes: 524288,
+    owner: 'Krushna',
+    permissions: 'Read / Write',
+    previewRows: [
+      ['Metric', 'Target', 'Actual', 'Variance'],
+      ['Sample Testing Turnaround', '45 mins', '38 mins', '+15% Faster'],
+      ['On-Time Dispatch', '96.0%', '98.4%', '+2.4%']
+    ]
+  },
+  {
+    id: 'file-mis-2',
+    parentId: 'f-daily-mis',
+    name: '29_Nov_2026_EOD_Summary.pdf',
+    kind: 'file',
+    ext: 'pdf',
+    type: 'PDF Document',
+    modified: '29-11-2026 21:10',
+    sizeLabel: '418 KB',
+    sizeBytes: 428032,
+    owner: 'Shift Supervisor B',
+    permissions: 'Read Only',
+    previewText: 'END OF DAY SUMMARY — 29 NOVEMBER 2026\n\nTotal Batches Processed: 64\nQuality Hold Count: 0\nAll telemetry and MIS sync checks passed without error.'
+  },
+
+  // INSIDE Plant & Lab Reports (P:)
+  {
+    id: 'f-lab-certs',
+    parentId: 'drive-lab',
+    name: 'Calibration_Certificates_2026',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '01-04-2024 13:04',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'QA Lead',
+    permissions: 'Read Only'
+  },
+  {
+    id: 'file-lab-1',
+    parentId: 'drive-lab',
+    name: 'Batch_QC_Analysis_Nov26.xlsx',
+    kind: 'file',
+    ext: 'xlsx',
+    type: 'Microsoft Excel Worksheet',
+    modified: '30-11-2026 12:31',
+    sizeLabel: '920 KB',
+    sizeBytes: 942080,
+    owner: 'Lab Chemist',
+    permissions: 'Read / Write',
+    previewRows: [
+      ['Batch ID', 'Moisture %', 'Purity %', 'Grade', 'Approved By'],
+      ['B-2026-901', '0.42%', '99.6%', 'Grade A', 'Dr. R. Nair'],
+      ['B-2026-902', '0.39%', '99.7%', 'Grade A', 'Dr. R. Nair']
+    ]
+  },
+
+  // INSIDE Dispatch & Logistics (D:)
+  {
+    id: 'file-disp-1',
+    parentId: 'drive-dispatch',
+    name: 'Pending_LR_Challan_Tracker.xlsx',
+    kind: 'file',
+    ext: 'xlsx',
+    type: 'Microsoft Excel Worksheet',
+    modified: '28-11-2026 17:39',
+    sizeLabel: '1,120 KB',
+    sizeBytes: 1146880,
+    owner: 'Logistics Control',
+    permissions: 'Read / Write',
+    previewRows: [
+      ['Challan No', 'Destination', 'ETA', 'Status'],
+      ['LR-5501', 'Chennai Hub', '01-12-2026', 'In Transit'],
+      ['LR-5502', 'Hyderabad Depot', '30-11-2026', 'Delivered']
+    ]
+  },
+
+  // INSIDE KRISHNA DOC (F:)
+  {
+    id: 'f-krishna-proj',
+    parentId: 'drive-finance',
+    name: 'App_Deployment_Specs',
+    kind: 'folder',
+    type: 'File folder',
+    modified: '30-11-2026 10:32',
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'Krushna',
+    permissions: 'Full Control'
+  },
+  {
+    id: 'file-krishna-1',
+    parentId: 'drive-finance',
+    name: 'Firebase_ShareFolder_Schema.json',
+    kind: 'file',
+    ext: 'json',
+    type: 'JSON Source File',
+    modified: '30-11-2026 10:30',
+    sizeLabel: '14 KB',
+    sizeBytes: 14336,
+    owner: 'Krushna',
+    permissions: 'Full Control',
+    previewText: '{\n  "shareRoot": "shared_drives",\n  "permissions": ["read", "write", "share"],\n  "syncMode": "realtime"\n}'
+  },
+  {
+    id: 'file-krishna-2',
+    parentId: 'drive-finance',
+    name: 'explorer.exe.mui',
+    kind: 'file',
+    ext: 'mui',
+    type: 'MUI File',
+    modified: '27-11-2026 17:59',
+    sizeLabel: '7 KB',
+    sizeBytes: 7168,
+    owner: 'System',
+    permissions: 'Read Only',
+    previewText: '[Binary Multilingual User Interface Resource — en-GB]'
+  }
+];
+
+function loadFileSystem() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch (err) {
+    console.warn('Could not load saved file system from localStorage:', err);
+  }
+  return JSON.parse(JSON.stringify(defaultFileSystemData));
+}
+
+function saveFileSystem() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(fileSystemData));
+  } catch (err) {
+    console.warn('Could not persist file system to localStorage:', err);
+  }
+}
+
+let fileSystemData = loadFileSystem();
+
+/* ============================================================================
+   2. APPLICATION STATE
+   ============================================================================ */
+const state = {
+  currentFolderId: 'root',
+  history: ['root'],
+  historyIndex: 0,
+  selectedId: null,
+  renamingId: null,    // Item ID currently undergoing inline rename
+  searchQuery: '',
+  sortBy: 'name',      // 'name' | 'modified' | 'type' | 'sizeBytes'
+  sortDir: 'asc',      // 'asc' | 'desc'
+  viewMode: 'details', // 'details' | 'tiles'
+  detailsOpen: false,
+  clipboard: null      // { mode: 'cut' | 'copy', itemId: string }
+};
+/* ============================================================================
+   3. AUTHENTIC WINDOWS 11 INLINE SVG ICON GENERATORS
+   ============================================================================ */
+function getDriveSVG(badgeType = 'none', width = 46, height = 42) {
+  const badgeOverlay = badgeType === 'windows'
+    ? `<g transform="translate(2, 3)">
+         <rect x="0" y="0" width="6.5" height="6.5" fill="#0078D4"/>
+         <rect x="7.5" y="0" width="6.5" height="6.5" fill="#0078D4"/>
+         <rect x="0" y="7.5" width="6.5" height="6.5" fill="#0078D4"/>
+         <rect x="7.5" y="7.5" width="6.5" height="6.5" fill="#0078D4"/>
+       </g>`
+    : badgeType === 'shortcut'
+    ? `<g transform="translate(1, 27)">
+         <rect x="0" y="0" width="13" height="13" rx="1.5" fill="#ffffff" stroke="#2e8b57" stroke-width="1.2"/>
+         <path d="M3.5 9.5C4 6.5 6 5.5 9 5.5V3.5L12 6.5L9 9.5V7.5C7 7.5 5.5 8 4.5 9.5H3.5Z" fill="#2e8b57"/>
+       </g>`
+    : '';
+
+  return `
+    <svg width="${width}" height="${height}" viewBox="0 0 46 42" fill="none">
+      <!-- Top Metallic Perspective Shell -->
+      <path d="M9 14L14 10H38L43 14V24H9V14Z" fill="#E3E6E8"/>
+      <path d="M14 10H38L43 14H9L14 10Z" fill="#F2F4F5"/>
+      <!-- Front Dark Drive Bezel -->
+      <rect x="9" y="21" width="34" height="9" rx="1.2" fill="#3B3F42"/>
+      <rect x="10" y="22" width="32" height="1.2" fill="#5A5F63"/>
+      <!-- Green Activity LED -->
+      <circle cx="14.5" cy="25.5" r="1.6" fill="#4CD964"/>
+      <!-- Drive Slot -->
+      <rect x="27" y="24.5" width="11" height="2" rx="0.8" fill="#1F2224"/>
+      ${badgeOverlay}
+    </svg>
+  `;
+}
+
+function getItemSVG(item, size = 18) {
+  if (item.kind === 'drive') {
+    return getDriveSVG(item.driveMeta?.badge || 'none');
+  }
+  if (item.kind === 'folder') {
+    return `
+      <svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none">
+        <path d="M2 5.2C2 4.32 2.72 3.6 3.6 3.6H7.6L9.3 5.3H16.4C17.28 5.3 18 6.02 18 6.9V15.2C18 16.08 17.28 16.8 16.4 16.8H3.6C2.72 16.8 2 16.08 2 15.2V5.2Z" fill="#F2C84B"/>
+        <path d="M2 7.2H18V15.2C18 16.08 17.28 16.8 16.4 16.8H3.6C2.72 16.8 2 16.08 2 15.2V7.2Z" fill="#F8D775"/>
+        <path d="M2 7.2H18" stroke="#E0B435" stroke-width="0.7"/>
+      </svg>
+    `;
+  }
+
+  const ext = (item.ext || '').toLowerCase();
+  if (ext === 'xlsx' || ext === 'csv' || ext === 'xls') {
+    return `
+      <svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none">
+        <path d="M4 2.5H12.5L16 6V17.5H4V2.5Z" fill="#ffffff" stroke="#8C959F" stroke-width="1.1"/>
+        <rect x="2.5" y="7" width="8.5" height="7.5" rx="1.2" fill="#107C41"/>
+        <path d="M5 9L8.5 12.5M8.5 9L5 12.5" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round"/>
+      </svg>
+    `;
+  }
+  if (ext === 'pdf') {
+    return `
+      <svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none">
+        <path d="M4 2.5H12.5L16 6V17.5H4V2.5Z" fill="#ffffff" stroke="#8C959F" stroke-width="1.1"/>
+        <rect x="2.5" y="7.5" width="11" height="6.5" rx="1.2" fill="#D13438"/>
+        <text x="4.2" y="12.2" fill="#ffffff" font-size="4.8" font-weight="700" font-family="Segoe UI, sans-serif">PDF</text>
+      </svg>
+    `;
+  }
+  if (ext === 'docx' || ext === 'doc') {
+    return `
+      <svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none">
+        <path d="M4 2.5H12.5L16 6V17.5H4V2.5Z" fill="#ffffff" stroke="#8C959F" stroke-width="1.1"/>
+        <rect x="2.5" y="7" width="8.5" height="7.5" rx="1.2" fill="#185ABD"/>
+        <path d="M4.5 9.2L5.5 12.5L6.7 10L7.9 12.5L8.9 9.2" stroke="#ffffff" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    `;
+  }
+
+  // Default Windows Document Icon (matches .mui / generic files in screenshot)
+  return `
+    <svg width="${size}" height="${size}" viewBox="0 0 20 20" fill="none">
+      <path d="M4.5 2.5H12L15.5 6V17.5H4.5V2.5Z" fill="#ffffff" stroke="#7A7A7A" stroke-width="1.1"/>
+      <path d="M12 2.5V6H15.5" stroke="#7A7A7A" stroke-width="1.1"/>
+    </svg>
+  `;
+}
+
+/* ============================================================================
+   4. HELPER FUNCTIONS (TREE TRAVERSAL, PATH RESOLUTION, FORMATTING)
+   ============================================================================ */
+function getItemById(id) {
+  return fileSystemData.find(item => item.id === id) || null;
+}
+
+function getBreadcrumbTrail(folderId) {
+  const trail = [{ id: 'root', name: 'Shared Drives' }];
+  if (folderId === 'root') return trail;
+
+  const chain = [];
+  let curr = getItemById(folderId);
+  while (curr && curr.id !== 'root') {
+    chain.unshift(curr);
+    curr = getItemById(curr.parentId);
+  }
+  return trail.concat(chain);
+}
+
+function getFormattedPathString(folderId) {
+  const trail = getBreadcrumbTrail(folderId);
+  return trail.map(t => t.name).join(' > ');
+}
+
+function getVisibleItems() {
+  const query = state.searchQuery.trim().toLowerCase();
+  let items = [];
+
+  if (query) {
+    // Search within current folder subtree (or global if at root)
+    if (state.currentFolderId === 'root') {
+      items = fileSystemData.filter(i => i.name.toLowerCase().includes(query));
+    } else {
+      const descendants = collectDescendants(state.currentFolderId);
+      items = descendants.filter(i => i.name.toLowerCase().includes(query));
+    }
+  } else {
+    items = fileSystemData.filter(i => i.parentId === state.currentFolderId);
+  }
+
+  // Sort: Folders always stay grouped before files in Windows Explorer
+  const dirMultiplier = state.sortDir === 'asc' ? 1 : -1;
+  return items.slice().sort((a, b) => {
+    const aIsFolder = a.kind === 'folder' || a.kind === 'drive';
+    const bIsFolder = b.kind === 'folder' || b.kind === 'drive';
+    if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
+
+    let cmp = 0;
+    if (state.sortBy === 'name') {
+      cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    } else if (state.sortBy === 'modified') {
+      cmp = (a.modified || '').localeCompare(b.modified || '');
+    } else if (state.sortBy === 'type') {
+      cmp = (a.type || '').localeCompare(b.type || '');
+    } else if (state.sortBy === 'sizeBytes') {
+      cmp = (a.sizeBytes || 0) - (b.sizeBytes || 0);
+    }
+    return cmp * dirMultiplier;
+  });
+}
+
+function collectDescendants(parentId) {
+  let results = [];
+  const children = fileSystemData.filter(i => i.parentId === parentId);
+  for (const child of children) {
+    results.push(child);
+    if (child.kind === 'folder' || child.kind === 'drive') {
+      results = results.concat(collectDescendants(child.id));
+    }
+  }
+  return results;
+}
+
+function formatNowTimestamp() {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const min = String(now.getMinutes()).padStart(2, '0');
+  return `${dd}-${mm}-${yyyy} ${hh}:${min}`;
+}
+
+function formatBytes(bytes) {
+  if (!bytes || bytes === 0) return '0 KB';
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024)).toLocaleString()} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function showToast(msg) {
+  const toast = document.getElementById('winToast');
+  toast.textContent = msg;
+  toast.classList.add('show');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => toast.classList.remove('show'), 2500);
+}
+
+/* ============================================================================
+   5. NAVIGATION & SELECTION ACTIONS
+   ============================================================================ */
+function navigateTo(folderId, pushHistory = true) {
+  if (folderId !== 'root' && !getItemById(folderId)) return;
+
+  state.currentFolderId = folderId;
+  state.selectedId = null;
+  state.renamingId = null;
+  state.searchQuery = '';
+  document.getElementById('searchInput').value = '';
+  document.getElementById('searchClearBtn').classList.remove('visible');
+
+  if (pushHistory) {
+    state.history = state.history.slice(0, state.historyIndex + 1);
+    state.history.push(folderId);
+    state.historyIndex = state.history.length - 1;
+  }
+
+  renderAll();
+}
+
+function goBack() {
+  if (state.historyIndex > 0) {
+    state.historyIndex--;
+    navigateTo(state.history[state.historyIndex], false);
+  }
+}
+
+function goForward() {
+  if (state.historyIndex < state.history.length - 1) {
+    state.historyIndex++;
+    navigateTo(state.history[state.historyIndex], false);
+  }
+}
+
+function goUp() {
+  if (state.currentFolderId === 'root') return;
+  const current = getItemById(state.currentFolderId);
+  navigateTo(current ? current.parentId : 'root');
+}
+
+function selectItem(id) {
+  state.selectedId = id;
+  updateSelectionUI();
+}
+
+function openItem(id) {
+  const item = getItemById(id);
+  if (!item) return;
+  if (item.kind === 'drive' || item.kind === 'folder') {
+    navigateTo(item.id);
+  } else {
+    openFilePreviewModal(item);
+  }
+}
+
+/* ============================================================================
+   6. RENDERING ENGINE (ADDRESS BAR, TOOLBAR, CONTENT AREA, INSPECTOR, STATUS)
+   ============================================================================ */
+function renderAll() {
+  renderNavAndBreadcrumbs();
+  renderToolbarState();
+  renderContentPane();
+  renderDetailsInspector();
+  renderStatusBar();
+}
+
+function renderNavAndBreadcrumbs() {
+  document.getElementById('btnBack').disabled = state.historyIndex <= 0;
+  document.getElementById('btnForward').disabled = state.historyIndex >= state.history.length - 1;
+  document.getElementById('btnUp').disabled = state.currentFolderId === 'root';
+
+  const currentObj = getItemById(state.currentFolderId);
+  const searchInput = document.getElementById('searchInput');
+  searchInput.placeholder = currentObj ? `Search ${currentObj.name}` : 'Search Shared Drives';
+
+  const container = document.getElementById('breadcrumbsContainer');
+  const trail = getBreadcrumbTrail(state.currentFolderId);
+
+  let html = `
+    <span class="crumb-icon" onclick="navigateTo('root')" title="Shared Drives">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+        <rect x="2" y="2.5" width="12" height="8.5" rx="1" stroke="#333" stroke-width="1.2"/>
+        <path d="M5.5 13.5H10.5M8 11V13.5" stroke="#333" stroke-width="1.2" stroke-linecap="round"/>
+      </svg>
+    </span>
+  `;
+
+  trail.forEach((crumb, idx) => {
+    html += `
+      <span class="crumb-sep">
+        <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
+          <path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span class="crumb-item ${idx === trail.length - 1 ? 'active' : ''}" data-crumb-id="${crumb.id}">
+        ${escapeHtml(crumb.name)}
+      </span>
+    `;
+  });
+
+  container.innerHTML = html;
+  container.querySelectorAll('.crumb-item').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateTo(el.getAttribute('data-crumb-id'));
+    });
+  });
+}
+
+function renderToolbarState() {
+  const atRoot = state.currentFolderId === 'root';
+
+  const actionNewFolder = document.getElementById('actionNewFolder');
+  const actionUploadFile = document.getElementById('actionUploadFile');
+  const actionNewExcel = document.getElementById('actionNewExcel');
+  if (actionNewFolder) actionNewFolder.style.opacity = atRoot ? '0.45' : '1';
+  if (actionUploadFile) actionUploadFile.style.opacity = atRoot ? '0.45' : '1';
+  if (actionNewExcel) actionNewExcel.style.opacity = atRoot ? '0.45' : '1';
+
+  const statusDetailsBtn = document.getElementById('statusDetailsBtn');
+  const statusTilesBtn = document.getElementById('statusTilesBtn');
+  if (statusDetailsBtn) statusDetailsBtn.classList.toggle('active', state.viewMode === 'details');
+  if (statusTilesBtn) statusTilesBtn.classList.toggle('active', state.viewMode === 'tiles');
+
+  // Update Sort & View checkmarks
+  ['name', 'modified', 'type', 'sizeBytes'].forEach(key => {
+    const el = document.getElementById(`check-${key}`);
+    if (el) el.textContent = state.sortBy === key ? '✓' : '';
+  });
+  const checkAsc = document.getElementById('check-asc');
+  const checkDesc = document.getElementById('check-desc');
+  const viewDetails = document.getElementById('view-check-details');
+  const viewTiles = document.getElementById('view-check-tiles');
+  if (checkAsc) checkAsc.textContent = state.sortDir === 'asc' ? '✓' : '';
+  if (checkDesc) checkDesc.textContent = state.sortDir === 'desc' ? '✓' : '';
+  if (viewDetails) viewDetails.textContent = state.viewMode === 'details' ? '✓' : '';
+  if (viewTiles) viewTiles.textContent = state.viewMode === 'tiles' ? '✓' : '';
+}
+
+function renderContentPane() {
+  const pane = document.getElementById('contentPane');
+  const items = getVisibleItems();
+
+  // ROOT VIEW: Windows 11 "Devices and drives" style grid
+  if (state.currentFolderId === 'root' && !state.searchQuery.trim()) {
+    const cardsHtml = items.map(drive => {
+      const pct = drive.driveMeta?.usedPercent || 15;
+      const isSelected = state.selectedId === drive.id;
+      return `
+        <div class="drive-card ${isSelected ? 'selected' : ''}" data-id="${drive.id}">
+          <div class="drive-icon-box">
+            ${getDriveSVG(drive.driveMeta?.badge)}
+          </div>
+          <div class="drive-info">
+            <div class="drive-title">${escapeHtml(drive.name)}</div>
+            <div class="drive-bar-track">
+              <div class="drive-bar-fill ${pct > 85 ? 'warning' : ''}" style="width: ${pct}%;"></div>
+            </div>
+            <div class="drive-subtitle">${escapeHtml(drive.driveMeta?.freeText || 'Shared network repository')}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    pane.innerHTML = `
+      <div class="section-group" id="drivesSectionGroup">
+        <div class="section-header" id="drivesSectionToggle">
+          <svg class="section-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <path d="M2.5 4.5L6 8L9.5 4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+          <span>Shared drives & repositories (${items.length})</span>
+        </div>
+        <div class="drives-grid">
+          ${cardsHtml}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('drivesSectionToggle').addEventListener('click', () => {
+      document.getElementById('drivesSectionGroup').classList.toggle('collapsed');
+    });
+
+    attachItemListeners(pane, '.drive-card');
+    return;
+  }
+
+  // TILES / GRID VIEW
+  if (state.viewMode === 'tiles') {
+    if (items.length === 0) {
+      pane.innerHTML = `<div class="empty-folder-msg">${state.searchQuery ? 'No items match your search.' : 'This folder is empty.'}</div>`;
+      return;
+    }
+
+    const tilesHtml = items.map(item => {
+      const isSelected = state.selectedId === item.id;
+      const isRenaming = state.renamingId === item.id;
+      const subText = item.kind === 'folder' ? 'File folder' : `${item.type} • ${item.sizeLabel || ''}`;
+      const labelHtml = isRenaming
+        ? `<input type="text" class="inline-rename-input" id="activeInlineRenameInput" value="${escapeHtml(item.name)}" />`
+        : `<div class="tile-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>`;
+      return `
+        <div class="tile-card ${isSelected ? 'selected' : ''}" data-id="${item.id}">
+          <div class="tile-icon-32">${getItemSVG(item, 32)}</div>
+          <div class="tile-text">
+            ${labelHtml}
+            <div class="tile-sub">${escapeHtml(subText)}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    pane.innerHTML = `<div class="tiles-grid">${tilesHtml}</div>`;
+    attachItemListeners(pane, '.tile-card');
+    bindActiveInlineRenameInput();
+    return;
+  }
+
+  // DETAILS LIST VIEW (Exact match to Windows 11 Name / Date modified / Type / Size table)
+  const sortArrow = state.sortDir === 'asc'
+    ? `<svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 5L5 1L9 5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>`
+    : `<svg width="10" height="6" viewBox="0 0 10 6" fill="none"><path d="M1 1L5 5L9 1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>`;
+
+  const rowsHtml = items.length === 0
+    ? `<div class="empty-folder-msg">${state.searchQuery ? 'No items match your search.' : 'This folder is empty.'}</div>`
+    : items.map(item => {
+        const isSelected = state.selectedId === item.id;
+        const isRenaming = state.renamingId === item.id;
+        const isCut = state.clipboard?.mode === 'cut' && state.clipboard?.itemId === item.id;
+        const nameCellContent = isRenaming
+          ? `<input type="text" class="inline-rename-input" id="activeInlineRenameInput" value="${escapeHtml(item.name)}" />`
+          : `<span class="item-label" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>`;
+        return `
+          <div class="file-row ${isSelected ? 'selected' : ''} ${isCut ? 'cut-pending' : ''}" data-id="${item.id}">
+            <div class="cell-name">
+              <span class="item-icon-16">${getItemSVG(item, 18)}</span>
+              ${nameCellContent}
+            </div>
+            <div class="cell-meta">${escapeHtml(item.modified || '')}</div>
+            <div class="cell-meta">${escapeHtml(item.type || '')}</div>
+            <div class="cell-size">${escapeHtml(item.sizeLabel || '')}</div>
+          </div>
+        `;
+      }).join('');
+
+  pane.innerHTML = `
+    <div class="details-table-container">
+      <div class="details-header-row">
+        <div class="col-header" data-col="name">
+          <span>Name</span>
+          ${state.sortBy === 'name' ? `<span class="sort-indicator">${sortArrow}</span>` : ''}
+        </div>
+        <div class="col-header" data-col="modified">
+          <span>Date modified</span>
+          ${state.sortBy === 'modified' ? `<span class="sort-indicator">${sortArrow}</span>` : ''}
+        </div>
+        <div class="col-header" data-col="type">
+          <span>Type</span>
+          ${state.sortBy === 'type' ? `<span class="sort-indicator">${sortArrow}</span>` : ''}
+        </div>
+        <div class="col-header" data-col="sizeBytes" style="justify-content:flex-end;">
+          <span>Size</span>
+          ${state.sortBy === 'sizeBytes' ? `<span class="sort-indicator">${sortArrow}</span>` : ''}
+        </div>
+      </div>
+      <div class="file-list-rows">
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
+
+  pane.querySelectorAll('.col-header').forEach(col => {
+    col.addEventListener('click', () => {
+      const key = col.getAttribute('data-col');
+      if (state.sortBy === key) {
+        state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.sortBy = key;
+        state.sortDir = 'asc';
+      }
+      renderAll();
+    });
+  });
+
+  attachItemListeners(pane, '.file-row');
+  bindActiveInlineRenameInput();
+}
+
+function attachItemListeners(container, selector) {
+  container.querySelectorAll(selector).forEach(el => {
+    const id = el.getAttribute('data-id');
+
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.renamingId && state.renamingId !== id) {
+        commitInlineRename();
+      }
+      selectItem(id);
+    });
+
+    el.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      if (state.renamingId === id) return;
+      openItem(id);
+    });
+
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (state.renamingId && state.renamingId !== id) {
+        commitInlineRename();
+      }
+      selectItem(id);
+      openContextMenu(e.clientX, e.clientY, id);
+    });
+  });
+}
+
+function updateSelectionUI() {
+  document.querySelectorAll('[data-id]').forEach(el => {
+    el.classList.toggle('selected', el.getAttribute('data-id') === state.selectedId);
+  });
+  renderToolbarState();
+  renderDetailsInspector();
+  renderStatusBar();
+}
+
+function renderDetailsInspector() {
+  const inspector = document.getElementById('detailsInspector');
+  inspector.classList.toggle('open', state.detailsOpen);
+  if (!state.detailsOpen) return;
+
+  const item = state.selectedId ? getItemById(state.selectedId) : getItemById(state.currentFolderId);
+  const iconBox = document.getElementById('inspectorIcon');
+  const titleEl = document.getElementById('inspectorTitle');
+  const subEl = document.getElementById('inspectorSubtitle');
+  const actionsEl = document.getElementById('inspectorActions');
+  const metaList = document.getElementById('inspectorMetaList');
+
+  if (!item) {
+    iconBox.innerHTML = getDriveSVG('windows');
+    titleEl.textContent = 'Shared Drives';
+    subEl.textContent = `${fileSystemData.filter(i => i.parentId === 'root').length} network repositories connected`;
+    actionsEl.style.display = 'none';
+    metaList.innerHTML = `
+      <div class="meta-row"><span class="meta-key">Network Location</span><span class="meta-val">\\\\fileserver\\shared_drives</span></div>
+      <div class="meta-row"><span class="meta-key">Status</span><span class="meta-val">Online & Synced</span></div>
+    `;
+    return;
+  }
+
+  iconBox.innerHTML = item.kind === 'drive' ? getDriveSVG(item.driveMeta?.badge) : getItemSVG(item, 48);
+  titleEl.textContent = item.name;
+  subEl.textContent = item.type || 'Item';
+  actionsEl.style.display = 'flex';
+
+  document.getElementById('inspectorOpenBtn').onclick = () => openItem(item.id);
+  document.getElementById('inspectorShareBtn').onclick = () => openShareModal(item);
+
+  const metaRows = [
+    { k: 'Type', v: item.type },
+    { k: 'Date modified', v: item.modified },
+    { k: 'Size', v: item.driveMeta?.freeText || item.sizeLabel || 'Folder' },
+    { k: 'Owner', v: item.owner || 'Department Admin' },
+    { k: 'Permissions', v: item.permissions || 'Read / Write' },
+    { k: 'Path', v: getFormattedPathString(item.parentId) }
+  ];
+
+  metaList.innerHTML = metaRows.map(r => `
+    <div class="meta-row">
+      <span class="meta-key">${escapeHtml(r.k)}</span>
+      <span class="meta-val">${escapeHtml(r.v)}</span>
+    </div>
+  `).join('');
+}
+
+function renderStatusBar() {
+  const items = getVisibleItems();
+  document.getElementById('statusItemCount').textContent = `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
+
+  const sep = document.getElementById('statusSelSep');
+  const selInfo = document.getElementById('statusSelectedInfo');
+
+  if (state.selectedId) {
+    const item = getItemById(state.selectedId);
+    sep.style.display = 'inline-block';
+    selInfo.style.display = 'inline';
+    selInfo.textContent = item?.sizeLabel ? `1 item selected   ${item.sizeLabel}` : `1 item selected`;
+  } else {
+    sep.style.display = 'none';
+    selInfo.style.display = 'none';
+  }
+}
+
+/* ============================================================================
+   7. DRIVE & FOLDER CRUD OPERATIONS (CREATE, RENAME, COPY/CUT/PASTE, DELETE)
+   ----------------------------------------------------------------------------
+   Backend / Firebase Integration Hooks:
+   - createDrive(drivePayload)
+   - renameDrive(driveId, newLabel, newLetter, newTotalGB, newBadge)
+   - createFolder(parentId, customName)
+   - renameItem(itemId, newName)
+   ============================================================================ */
+function getNextAvailableDriveLetter() {
+  const usedLetters = new Set(
+    fileSystemData
+      .filter(i => i.kind === 'drive')
+      .map(d => (d.driveMeta?.letter || '').replace(':', '').toUpperCase())
+  );
+  const candidates = ['G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
+  for (const letter of candidates) {
+    if (!usedLetters.has(letter)) return `${letter}:`;
+  }
+  return 'Z:';
+}
+
+function normalizeDriveLetter(rawLetter) {
+  let clean = (rawLetter || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
+  if (!clean) clean = 'G';
+  return `${clean[0]}:`;
+}
+
+function createDrive({ label, letter, totalGB, badge }) {
+  const cleanLabel = (label || 'Shared Drive').trim();
+  const cleanLetter = normalizeDriveLetter(letter);
+  const capGB = Math.max(1, Number(totalGB) || 500);
+  const freeGB = capGB;
+  const fullName = `${cleanLabel} (${cleanLetter})`;
+
+  const newDrive = {
+    id: 'drive-' + Date.now(),
+    parentId: 'root',
+    name: fullName,
+    kind: 'drive',
+    type: badge === 'windows' ? 'Local / Primary Shared Drive' : 'Mapped Share Folder',
+    modified: formatNowTimestamp(),
+    owner: 'Krushna',
+    permissions: 'Full Control (Owner)',
+    driveMeta: {
+      label: cleanLabel,
+      letter: cleanLetter,
+      totalGB: capGB,
+      freeGB: freeGB,
+      badge: badge || 'shortcut',
+      freeText: `${freeGB} GB free of ${capGB} GB`,
+      usedPercent: 1
+    }
+  };
+
+  fileSystemData.push(newDrive);
+  saveFileSystem();
+  state.currentFolderId = 'root';
+  state.selectedId = newDrive.id;
+  renderAll();
+  showToast(`Created shared drive "${fullName}"`);
+  return newDrive;
+}
+
+function renameDrive(driveId, { label, letter, totalGB, badge }) {
+  const drive = getItemById(driveId);
+  if (!drive || drive.kind !== 'drive') return;
+
+  const cleanLabel = (label || 'Shared Drive').trim();
+  const cleanLetter = normalizeDriveLetter(letter);
+  const capGB = Math.max(1, Number(totalGB) || drive.driveMeta?.totalGB || 500);
+  const prevTotal = drive.driveMeta?.totalGB || capGB;
+  const prevFree = drive.driveMeta?.freeGB ?? capGB;
+  const usedGB = Math.max(0, prevTotal - prevFree);
+  const freeGB = Math.max(0, Number((capGB - usedGB).toFixed(2)));
+  const usedPercent = Math.min(100, Math.max(1, Math.round((usedGB / capGB) * 100)));
+
+  drive.name = `${cleanLabel} (${cleanLetter})`;
+  drive.modified = formatNowTimestamp();
+  drive.type = badge === 'windows' ? 'Local / Primary Shared Drive' : 'Mapped Share Folder';
+  drive.driveMeta = {
+    label: cleanLabel,
+    letter: cleanLetter,
+    totalGB: capGB,
+    freeGB: freeGB,
+    badge: badge || drive.driveMeta?.badge || 'shortcut',
+    freeText: `${freeGB} GB free of ${capGB} GB`,
+    usedPercent
+  };
+
+  saveFileSystem();
+  renderAll();
+  showToast(`Renamed drive to "${drive.name}"`);
+}
+
+function openCreateDriveModal() {
+  const modal = document.getElementById('driveModalBackdrop');
+  document.getElementById('driveModalTitle').textContent = 'Create New Shared Drive';
+  document.getElementById('driveNameInput').value = '';
+  document.getElementById('driveLetterInput').value = getNextAvailableDriveLetter();
+  document.getElementById('driveCapacityInput').value = '500';
+  document.getElementById('driveBadgeSelect').value = 'shortcut';
+
+  const confirmBtn = document.getElementById('driveModalConfirmBtn');
+  confirmBtn.textContent = 'Create Drive';
+  confirmBtn.onclick = () => {
+    const label = document.getElementById('driveNameInput').value.trim();
+    if (!label) {
+      showToast('Please enter a Drive Name.');
+      document.getElementById('driveNameInput').focus();
+      return;
+    }
+    const letter = document.getElementById('driveLetterInput').value;
+    const totalGB = document.getElementById('driveCapacityInput').value;
+    const badge = document.getElementById('driveBadgeSelect').value;
+
+    createDrive({ label, letter, totalGB, badge });
+    closeModals();
+  };
+
+  modal.classList.add('open');
+  document.getElementById('driveNameInput').focus();
+}
+
+function openRenameDriveModal(drive) {
+  if (!drive || drive.kind !== 'drive') return;
+
+  // Parse existing label and letter cleanly even if edited externally
+  const match = drive.name.match(/^(.*?)\s*\(([A-Za-z]:)\)$/);
+  const parsedLabel = drive.driveMeta?.label || (match ? match[1].trim() : drive.name);
+  const parsedLetter = drive.driveMeta?.letter || (match ? match[2].toUpperCase() : 'G:');
+
+  const modal = document.getElementById('driveModalBackdrop');
+  document.getElementById('driveModalTitle').textContent = `Rename Drive — ${drive.name}`;
+  document.getElementById('driveNameInput').value = parsedLabel;
+  document.getElementById('driveLetterInput').value = parsedLetter;
+  document.getElementById('driveCapacityInput').value = drive.driveMeta?.totalGB || 500;
+  document.getElementById('driveBadgeSelect').value = drive.driveMeta?.badge || 'shortcut';
+
+  const confirmBtn = document.getElementById('driveModalConfirmBtn');
+  confirmBtn.textContent = 'Save Changes';
+  confirmBtn.onclick = () => {
+    const label = document.getElementById('driveNameInput').value.trim();
+    if (!label) {
+      showToast('Drive name cannot be empty.');
+      document.getElementById('driveNameInput').focus();
+      return;
+    }
+    const letter = document.getElementById('driveLetterInput').value;
+    const totalGB = document.getElementById('driveCapacityInput').value;
+    const badge = document.getElementById('driveBadgeSelect').value;
+
+    renameDrive(drive.id, { label, letter, totalGB, badge });
+    closeModals();
+  };
+
+  modal.classList.add('open');
+  const nameInput = document.getElementById('driveNameInput');
+  nameInput.focus();
+  nameInput.select();
+}
+
+function getUniqueFolderName(parentId, baseName = 'New folder') {
+  const siblingNames = new Set(
+    fileSystemData
+      .filter(i => i.parentId === parentId)
+      .map(i => i.name.toLowerCase())
+  );
+  if (!siblingNames.has(baseName.toLowerCase())) return baseName;
+  let counter = 2;
+  while (siblingNames.has(`${baseName} (${counter})`.toLowerCase())) {
+    counter++;
+  }
+  return `${baseName} (${counter})`;
+}
+
+function createFolder(parentId = state.currentFolderId, customName = null) {
+  if (parentId === 'root') {
+    showToast('Open a Shared Drive first, or click "+ New -> Shared Drive".');
+    return null;
+  }
+
+  const folderName = customName ? customName.trim() : getUniqueFolderName(parentId, 'New folder');
+  const newFolder = {
+    id: 'folder-' + Date.now(),
+    parentId,
+    name: folderName,
+    kind: 'folder',
+    type: 'File folder',
+    modified: formatNowTimestamp(),
+    sizeLabel: '',
+    sizeBytes: 0,
+    owner: 'Krushna',
+    permissions: 'Read / Write'
+  };
+
+  fileSystemData.push(newFolder);
+  saveFileSystem();
+  state.selectedId = newFolder.id;
+  // Enter Windows 11 inline rename mode immediately upon folder creation
+  state.renamingId = newFolder.id;
+  renderAll();
+  return newFolder;
+}
+
+function renameItem(itemId, newName) {
+  const item = getItemById(itemId);
+  if (!item) return;
+
+  if (item.kind === 'drive') {
+    openRenameDriveModal(item);
+    return;
+  }
+
+  const trimmed = (newName || '').trim();
+  if (!trimmed || trimmed === item.name) {
+    state.renamingId = null;
+    renderAll();
+    return;
+  }
+
+  item.name = trimmed;
+  item.modified = formatNowTimestamp();
+  if (item.kind === 'file' && trimmed.includes('.')) {
+    item.ext = trimmed.split('.').pop().toLowerCase();
+  }
+  state.renamingId = null;
+  saveFileSystem();
+  renderAll();
+  showToast(`Renamed to "${trimmed}"`);
+}
+
+function startRename(item) {
+  if (!item) return;
+  if (item.kind === 'drive') {
+    openRenameDriveModal(item);
+    return;
+  }
+  state.selectedId = item.id;
+  state.renamingId = item.id;
+  renderContentPane();
+}
+
+function bindActiveInlineRenameInput() {
+  const input = document.getElementById('activeInlineRenameInput');
+  if (!input || !state.renamingId) return;
+
+  const item = getItemById(state.renamingId);
+  input.focus();
+
+  if (item && item.kind === 'file') {
+    const dotIdx = item.name.lastIndexOf('.');
+    if (dotIdx > 0) {
+      input.setSelectionRange(0, dotIdx);
+    } else {
+      input.select();
+    }
+  } else {
+    input.select();
+  }
+
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('dblclick', (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitInlineRename();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      state.renamingId = null;
+      renderAll();
+    }
+  });
+  input.addEventListener('blur', () => {
+    commitInlineRename();
+  });
+}
+
+function commitInlineRename() {
+  if (!state.renamingId) return;
+  const input = document.getElementById('activeInlineRenameInput');
+  const targetId = state.renamingId;
+  state.renamingId = null;
+  if (input) {
+    renameItem(targetId, input.value);
+  } else {
+    renderAll();
+  }
+}
+
+function createQuickExcelFile() {
+  if (state.currentFolderId === 'root') {
+    showToast('Open a Shared Drive first to create a file.');
+    return;
+  }
+  const name = `MIS_Report_${Math.floor(100 + Math.random() * 900)}.xlsx`;
+  const newFile = {
+    id: 'file-' + Date.now(),
+    parentId: state.currentFolderId,
+    name,
+    kind: 'file',
+    ext: 'xlsx',
+    type: 'Microsoft Excel Worksheet',
+    modified: formatNowTimestamp(),
+    sizeLabel: '42 KB',
+    sizeBytes: 43008,
+    owner: 'Krushna',
+    permissions: 'Read / Write',
+    previewRows: [
+      ['Entry ID', 'Timestamp', 'Department', 'Remarks'],
+      ['001', formatNowTimestamp(), 'Operations', 'New spreadsheet created in Shared Folder']
+    ]
+  };
+  fileSystemData.push(newFile);
+  saveFileSystem();
+  state.selectedId = newFile.id;
+  renderAll();
+  showToast(`Created "${name}"`);
+}
+
+function handleFileUpload(files) {
+  if (!files || !files.length) return;
+  if (state.currentFolderId === 'root') {
+    showToast('Please open a Shared Drive before uploading files.');
+    return;
+  }
+
+  Array.from(files).forEach((f, idx) => {
+    const ext = f.name.includes('.') ? f.name.split('.').pop().toLowerCase() : 'file';
+    const typeMap = {
+      xlsx: 'Microsoft Excel Worksheet',
+      xls: 'Microsoft Excel Worksheet',
+      csv: 'Microsoft Excel Comma Separated Values File',
+      pdf: 'PDF Document',
+      docx: 'Microsoft Word Document',
+      png: 'PNG Image',
+      jpg: 'JPEG Image'
+    };
+    const newItem = {
+      id: `upload-${Date.now()}-${idx}`,
+      parentId: state.currentFolderId,
+      name: f.name,
+      kind: 'file',
+      ext,
+      type: typeMap[ext] || `${ext.toUpperCase()} File`,
+      modified: formatNowTimestamp(),
+      sizeLabel: formatBytes(f.size),
+      sizeBytes: f.size,
+      owner: 'Krushna',
+      permissions: 'Read / Write',
+      previewText: `Uploaded file: ${f.name} (${formatBytes(f.size)})`
+    };
+    fileSystemData.push(newItem);
+    state.selectedId = newItem.id;
+  });
+
+  saveFileSystem();
+  renderAll();
+  showToast(`Uploaded ${files.length} ${files.length === 1 ? 'file' : 'files'}`);
+}
+
+function setClipboard(mode) {
+  if (!state.selectedId) return;
+  const item = getItemById(state.selectedId);
+  if (!item || item.kind === 'drive') return;
+  state.clipboard = { mode, itemId: item.id };
+  renderAll();
+  showToast(`${mode === 'cut' ? 'Cut' : 'Copied'} "${item.name}"`);
+}
+
+function pasteClipboard() {
+  if (!state.clipboard || state.currentFolderId === 'root') return;
+  const source = getItemById(state.clipboard.itemId);
+  if (!source) return;
+
+  if (state.clipboard.mode === 'cut') {
+    source.parentId = state.currentFolderId;
+    source.modified = formatNowTimestamp();
+    state.selectedId = source.id;
+    state.clipboard = null;
+    saveFileSystem();
+    renderAll();
+    showToast(`Moved "${source.name}"`);
+  } else {
+    const copyObj = JSON.parse(JSON.stringify(source));
+    copyObj.id = 'copy-' + Date.now();
+    copyObj.parentId = state.currentFolderId;
+    copyObj.name = `${source.name.replace(/(\.[^.]+)?$/, ' - Copy$1')}`;
+    copyObj.modified = formatNowTimestamp();
+    fileSystemData.push(copyObj);
+    saveFileSystem();
+    state.selectedId = copyObj.id;
+    renderAll();
+    showToast(`Pasted "${copyObj.name}"`);
+  }
+}
+
+function deleteSelectedItem() {
+  if (!state.selectedId) return;
+  const item = getItemById(state.selectedId);
+  if (!item) return;
+
+  const toRemove = new Set([item.id, ...collectDescendants(item.id).map(d => d.id)]);
+  for (let i = fileSystemData.length - 1; i >= 0; i--) {
+    if (toRemove.has(fileSystemData[i].id)) {
+      fileSystemData.splice(i, 1);
+    }
+  }
+  saveFileSystem();
+  state.selectedId = null;
+  renderAll();
+  showToast(`Deleted "${item.name}"`);
+}
+
+function resetDemoData() {
+  fileSystemData = JSON.parse(JSON.stringify(defaultFileSystemData));
+  saveFileSystem();
+  state.currentFolderId = 'root';
+  state.history = ['root'];
+  state.historyIndex = 0;
+  state.selectedId = null;
+  state.renamingId = null;
+  renderAll();
+  showToast('Restored default Shared Drives & folders');
+}
+
+/* ============================================================================
+   8. SHARE MODAL & FILE PREVIEW MODAL
+   ============================================================================ */
+function openShareModal(item) {
+  if (!item) return;
+  document.getElementById('shareModalTitle').textContent = `Share "${item.name}"`;
+  const shareUrl = `${window.location.origin}/share-drive/${encodeURIComponent(item.id)}?access=dept`;
+  document.getElementById('shareLinkInput').value = shareUrl;
+  document.getElementById('shareModalBackdrop').classList.add('open');
+}
+
+function openFilePreviewModal(item) {
+  document.getElementById('previewModalTitle').textContent = item.name;
+  document.getElementById('previewModalMeta').innerHTML = `
+    <span>Type: <strong>${escapeHtml(item.type)}</strong></span>
+    <span>Size: <strong>${escapeHtml(item.sizeLabel || 'N/A')}</strong> • Modified: ${escapeHtml(item.modified)}</span>
+  `;
+
+  const body = document.getElementById('previewModalBody');
+  if (item.previewRows && item.previewRows.length) {
+    const headerRow = item.previewRows[0].map(h => `<th>${escapeHtml(h)}</th>`).join('');
+    const dataRows = item.previewRows.slice(1).map(r =>
+      `<tr>${r.map(c => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`
+    ).join('');
+    body.innerHTML = `<table class="preview-table"><thead><tr>${headerRow}</tr></thead><tbody>${dataRows}</tbody></table>`;
+  } else {
+    body.innerHTML = `<pre style="white-space:pre-wrap;font-family:var(--font-win);">${escapeHtml(item.previewText || 'Preview not available for this binary format. Click Download to open locally.')}</pre>`;
+  }
+
+  document.getElementById('previewShareBtn').onclick = () => {
+    closeModals();
+    openShareModal(item);
+  };
+  document.getElementById('previewDownloadBtn').onclick = () => {
+    triggerSimulatedDownload(item);
+  };
+
+  document.getElementById('previewModalBackdrop').classList.add('open');
+}
+
+function triggerSimulatedDownload(item) {
+  if (!item || item.kind === 'drive' || item.kind === 'folder') {
+    showToast(`Preparing ZIP archive for "${item?.name || 'folder'}"...`);
+    return;
+  }
+  const content = item.previewRows
+    ? item.previewRows.map(r => r.join(',')).join('\n')
+    : (item.previewText || `Sample exported content for ${item.name}`);
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = item.name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast(`Downloading "${item.name}"`);
+}
+
+function closeModals() {
+  document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.remove('open'));
+}
+
+/* ============================================================================
+   9. FLYOUT MENUS, ADDRESS BAR EDITING, KEYBOARD SHORTCUTS & EVENT BINDINGS
+   ============================================================================ */
+function closeAllFlyouts() {
+  document.querySelectorAll('.flyout-menu').forEach(m => m.classList.remove('open'));
+}
+
+function positionFlyout(menuEl, x, y) {
+  closeAllFlyouts();
+  menuEl.classList.add('open');
+  const rect = menuEl.getBoundingClientRect();
+  const safeX = Math.min(x, window.innerWidth - rect.width - 8);
+  const safeY = Math.min(y, window.innerHeight - rect.height - 8);
+  menuEl.style.left = `${Math.max(8, safeX)}px`;
+  menuEl.style.top = `${Math.max(8, safeY)}px`;
+}
+
+function openContextMenu(x, y, itemId) {
+  const item = getItemById(itemId);
+  if (!item) return;
+  const isDrive = item.kind === 'drive';
+  document.getElementById('ctxCut').style.display = isDrive ? 'none' : 'flex';
+  document.getElementById('ctxCopy').style.display = isDrive ? 'none' : 'flex';
+  // Rename and Delete are available for Drives, Folders, and Files
+  document.getElementById('ctxRename').style.display = 'flex';
+  document.getElementById('ctxDelete').style.display = 'flex';
+  positionFlyout(document.getElementById('contextMenu'), x, y);
+}
+
+function openBlankContextMenu(x, y) {
+  const atRoot = state.currentFolderId === 'root';
+  document.getElementById('blankCtxNewFolder').style.opacity = atRoot ? '0.45' : '1';
+  document.getElementById('blankCtxPaste').style.opacity = (!state.clipboard || atRoot) ? '0.45' : '1';
+  positionFlyout(document.getElementById('blankContextMenu'), x, y);
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  // Inject icons into +New and Blank Context menus
+  document.getElementById('menuFolderIcon').innerHTML = getItemSVG({ kind: 'folder' }, 16);
+  document.getElementById('menuDriveIcon').innerHTML = getDriveSVG('shortcut', 18, 16);
+  document.getElementById('menuExcelIcon').innerHTML = getItemSVG({ kind: 'file', ext: 'xlsx' }, 16);
+  document.getElementById('blankMenuFolderIcon').innerHTML = getItemSVG({ kind: 'folder' }, 16);
+  document.getElementById('blankMenuDriveIcon').innerHTML = getDriveSVG('shortcut', 18, 16);
+
+  // Navigation Controls
+  document.getElementById('btnBack').addEventListener('click', goBack);
+  document.getElementById('btnForward').addEventListener('click', goForward);
+  document.getElementById('btnUp').addEventListener('click', goUp);
+  document.getElementById('btnRefresh').addEventListener('click', () => {
+    renderAll();
+    showToast('Refreshed');
+  });
+
+  // Address Bar Editable Mode
+  const addrWrapper = document.getElementById('addressBarWrapper');
+  const addrInput = document.getElementById('addressInput');
+  addrWrapper.addEventListener('click', () => {
+    addrWrapper.classList.add('editing');
+    addrInput.value = getFormattedPathString(state.currentFolderId);
+    addrInput.focus();
+    addrInput.select();
+  });
+
+  addrInput.addEventListener('blur', () => {
+    addrWrapper.classList.remove('editing');
+  });
+
+  addrInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const segments = addrInput.value.split(/[>\\/]/).map(s => s.trim()).filter(Boolean);
+      const lastSeg = segments[segments.length - 1]?.toLowerCase();
+      if (!lastSeg || lastSeg === 'shared drives' || lastSeg === 'this pc') {
+        navigateTo('root');
+      } else {
+        const match = fileSystemData.find(
+          i => (i.kind === 'folder' || i.kind === 'drive') && i.name.toLowerCase() === lastSeg
+        );
+        if (match) {
+          navigateTo(match.id);
+        } else {
+          showToast(`Windows cannot find '${addrInput.value}'. Check the spelling and try again.`);
+        }
+      }
+      addrWrapper.classList.remove('editing');
+    } else if (e.key === 'Escape') {
+      addrWrapper.classList.remove('editing');
+    }
+  });
+
+  // Live Search Bar
+  const searchInput = document.getElementById('searchInput');
+  const searchClearBtn = document.getElementById('searchClearBtn');
+  searchInput.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    searchClearBtn.classList.toggle('visible', state.searchQuery.length > 0);
+    renderContentPane();
+    renderStatusBar();
+  });
+
+  searchClearBtn.addEventListener('click', () => {
+    state.searchQuery = '';
+    searchInput.value = '';
+    searchClearBtn.classList.remove('visible');
+    renderContentPane();
+    renderStatusBar();
+  });
+
+  // File Upload & Reset Actions
+  document.getElementById('actionNewFolder').addEventListener('click', () => createFolder());
+  document.getElementById('actionNewDrive').addEventListener('click', openCreateDriveModal);
+  document.getElementById('actionNewExcel').addEventListener('click', createQuickExcelFile);
+  document.getElementById('actionUploadFile').addEventListener('click', () => {
+    if (state.currentFolderId === 'root') {
+      showToast('Open a Shared Drive first before uploading files.');
+      return;
+    }
+    document.getElementById('hiddenFileUpload').click();
+  });
+  document.getElementById('hiddenFileUpload').addEventListener('change', (e) => {
+    handleFileUpload(e.target.files);
+    e.target.value = '';
+  });
+  document.getElementById('actionResetDemoData').addEventListener('click', resetDemoData);
+
+  // Blank Context Menu Actions
+  document.getElementById('blankCtxNewFolder').addEventListener('click', () => createFolder());
+  document.getElementById('blankCtxNewDrive').addEventListener('click', openCreateDriveModal);
+  document.getElementById('blankCtxPaste').addEventListener('click', pasteClipboard);
+  document.getElementById('blankCtxRefresh').addEventListener('click', () => {
+    renderAll();
+    showToast('Refreshed');
+  });
+  document.getElementById('blankCtxResetDemo').addEventListener('click', resetDemoData);
+
+  // Sort Menu Actions
+  document.querySelectorAll('#sortMenu [data-sort]').forEach(el => {
+    el.addEventListener('click', () => {
+      state.sortBy = el.getAttribute('data-sort');
+      renderAll();
+    });
+  });
+  document.querySelectorAll('#sortMenu [data-dir]').forEach(el => {
+    el.addEventListener('click', () => {
+      state.sortDir = el.getAttribute('data-dir');
+      renderAll();
+    });
+  });
+
+  // View Switchers
+  document.querySelectorAll('#viewMenu [data-view]').forEach(el => {
+    el.addEventListener('click', () => {
+      state.viewMode = el.getAttribute('data-view');
+      renderAll();
+    });
+  });
+  document.getElementById('statusDetailsBtn').addEventListener('click', () => {
+    state.viewMode = 'details';
+    renderAll();
+  });
+  document.getElementById('statusTilesBtn').addEventListener('click', () => {
+    state.viewMode = 'tiles';
+    renderAll();
+  });
+
+  // Context Menu Actions
+  document.getElementById('ctxOpen').addEventListener('click', () => openItem(state.selectedId));
+  document.getElementById('ctxShare').addEventListener('click', () => openShareModal(getItemById(state.selectedId)));
+  document.getElementById('ctxCut').addEventListener('click', () => setClipboard('cut'));
+  document.getElementById('ctxCopy').addEventListener('click', () => setClipboard('copy'));
+  document.getElementById('ctxRename').addEventListener('click', () => startRename(getItemById(state.selectedId)));
+  document.getElementById('ctxDownload').addEventListener('click', () => triggerSimulatedDownload(getItemById(state.selectedId)));
+  document.getElementById('ctxDelete').addEventListener('click', deleteSelectedItem);
+  document.getElementById('ctxProperties').addEventListener('click', () => {
+    state.detailsOpen = true;
+    renderToolbarState();
+    renderDetailsInspector();
+  });
+
+  // Copy Share Link using execCommand fallback for iframe compatibility
+  document.getElementById('copyShareLinkBtn').addEventListener('click', () => {
+    const linkInput = document.getElementById('shareLinkInput');
+    linkInput.select();
+    linkInput.setSelectionRange(0, 99999);
+    document.execCommand('copy');
+    showToast('Share link copied to clipboard');
+  });
+
+  // Enter key inside Drive Modal submits
+  ['driveNameInput', 'driveLetterInput', 'driveCapacityInput'].forEach(id => {
+    document.getElementById(id).addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        document.getElementById('driveModalConfirmBtn').click();
+      }
+    });
+  });
+
+  // Deselect when clicking blank canvas
+  document.getElementById('contentPane').addEventListener('click', () => {
+    if (state.renamingId) {
+      commitInlineRename();
+    }
+    state.selectedId = null;
+    updateSelectionUI();
+  });
+
+  // Right-click blank canvas opens Windows Explorer empty-area menu
+  document.getElementById('contentPane').addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (state.renamingId) {
+      commitInlineRename();
+    }
+    state.selectedId = null;
+    updateSelectionUI();
+    openBlankContextMenu(e.clientX, e.clientY);
+  });
+
+  // Close flyouts on any document click
+  document.addEventListener('click', closeAllFlyouts);
+
+  // Keyboard Shortcuts (Windows File Explorer Standard)
+  document.addEventListener('keydown', (e) => {
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      createFolder();
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      openCreateDriveModal();
+    } else if (e.key === 'Enter' && state.selectedId) {
+      e.preventDefault();
+      openItem(state.selectedId);
+    } else if (e.key === 'Backspace') {
+      e.preventDefault();
+      goUp();
+    } else if (e.key === 'F2' && state.selectedId) {
+      e.preventDefault();
+      startRename(getItemById(state.selectedId));
+    } else if (e.key === 'Delete' && state.selectedId) {
+      e.preventDefault();
+      deleteSelectedItem();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      setClipboard('copy');
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+      setClipboard('cut');
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      pasteClipboard();
+    } else if (e.key === 'Escape') {
+      closeAllFlyouts();
+      closeModals();
+    }
+  });
+
+  // Initial Render
+  renderAll();
+});
+</script>
+</body>
+</html>

@@ -1,12 +1,14 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AuditCategory, AuditLogEntry, DirectoryEntry } from '../types';
+import { AuditCategory, AuditLogEntry, DirectoryEntry, WhatsAppQueueItem } from '../types';
 import { ResetDataResult, ResetDataScope } from '../services/firestoreService';
 import { dayOffset, fmtTimestamp } from '../utils/crypto';
+import { WhatsAppDispatchLog } from './WhatsAppDispatchLog';
 
 interface LogViewProps {
   me: DirectoryEntry;
   auditLogs: AuditLogEntry[];
+  waQueue?: WhatsAppQueueItem[];
   counts: {
     tasks: number;
     kpi: number;
@@ -29,7 +31,14 @@ const LOG_CATEGORIES: AuditCategory[] = [
   'Ticket',
 ];
 
-export const LogView: React.FC<LogViewProps> = ({ me, auditLogs, counts, onResetData }) => {
+export const LogView: React.FC<LogViewProps> = ({
+  me,
+  auditLogs,
+  waQueue = [],
+  counts,
+  onResetData,
+}) => {
+  const [logTab, setLogTab] = useState<'activity' | 'whatsapp'>('activity');
   const [fromDate, setFromDate] = useState(() => dayOffset(30));
   const [toDate, setToDate] = useState(() => dayOffset(0));
   const [userFilter, setUserFilter] = useState('All');
@@ -179,6 +188,32 @@ export const LogView: React.FC<LogViewProps> = ({ me, auditLogs, counts, onReset
 
   return (
     <div className="view on" id="v-log">
+      <div className="wa-view-tabs" role="tablist" aria-label="Log sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={logTab === 'activity'}
+          className={logTab === 'activity' ? 'on' : ''}
+          onClick={() => setLogTab('activity')}
+        >
+          Activity Log
+          <span className="wa-tab-cnt">{filtered.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={logTab === 'whatsapp'}
+          className={logTab === 'whatsapp' ? 'on' : ''}
+          onClick={() => setLogTab('whatsapp')}
+        >
+          WhatsApp Dispatch Log
+          <span className="wa-tab-cnt">{waQueue.length}</span>
+        </button>
+      </div>
+
+      {logTab === 'whatsapp' ? (
+        <WhatsAppDispatchLog items={waQueue} />
+      ) : (
       <div className="term">
         <div className="tbar">
           <span>kejmin-ops: activity log · developer only · read only</span>
@@ -345,6 +380,7 @@ export const LogView: React.FC<LogViewProps> = ({ me, auditLogs, counts, onReset
           </div>
         </div>
       </div>
+      )}
 
       {showResetModal &&
         createPortal(

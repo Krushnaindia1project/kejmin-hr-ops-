@@ -10,6 +10,14 @@ import {
   TaskDoc,
 } from '../types';
 import { randomTempPassword } from '../utils/crypto';
+import { getUserPrivateRecord } from '../services/firestoreService';
+import {
+  formatWhatsAppPhoneDisplay,
+  isValidIndianWhatsAppPhone,
+  normalizeIndianPhone,
+  resolveUserPhone,
+  UserPhoneLookupIndex,
+} from '../services/whatsappService';
 
 interface UsersViewProps {
   me: DirectoryEntry;
@@ -19,6 +27,7 @@ interface UsersViewProps {
   locations: string[];
   tasks: TaskDoc[];
   boundEmpIds?: string[] | null;
+  userPhoneLookup: UserPhoneLookupIndex;
   onCreateUser: (params: {
     empId: string;
     name: string;
@@ -26,6 +35,7 @@ interface UsersViewProps {
     role: string;
     branch: string;
     location: string;
+    phone?: string;
   }) => Promise<void>;
   onUpdateUser: (params: {
     target: DirectoryEntry;
@@ -33,6 +43,7 @@ interface UsersViewProps {
     role: string;
     branch: string;
     location: string;
+    phone?: string;
   }) => Promise<void>;
   onResetPassword: (target: DirectoryEntry, newPassword: string) => Promise<void>;
   onDeleteUser: (target: DirectoryEntry) => Promise<void>;
@@ -48,6 +59,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
   locations,
   tasks,
   boundEmpIds,
+  userPhoneLookup,
   onCreateUser,
   onUpdateUser,
   onResetPassword,
@@ -64,6 +76,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
   const [showAdd, setShowAdd] = useState(false);
   const [addId, setAddId] = useState('');
   const [addName, setAddName] = useState('');
+  const [addPhone, setAddPhone] = useState('');
   const [addPw, setAddPw] = useState('');
   const [addRole, setAddRole] = useState('Process Coordinator');
   const [addBranch, setAddBranch] = useState(branches[0] || 'MIS');
@@ -73,6 +86,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
   // Edit modal
   const [editTarget, setEditTarget] = useState<DirectoryEntry | null>(null);
   const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
   const [editRole, setEditRole] = useState('');
   const [editBranch, setEditBranch] = useState('');
   const [editLoc, setEditLoc] = useState('');
@@ -220,6 +234,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
     if (!assignableRoleNames.length) return;
     setAddId('');
     setAddName('');
+    setAddPhone('');
     setAddPw(randomTempPassword());
     setAddRole(
       assignableRoleNames.includes('Process Coordinator')
@@ -250,6 +265,10 @@ export const UsersView: React.FC<UsersViewProps> = ({
     if (!canManageTargetRole(me.role, addRole)) {
       return setAddErr('You can only assign roles strictly lower than your own role.');
     }
+    const normalizedPhone = normalizeIndianPhone(addPhone);
+    if (addPhone.trim() && !isValidIndianWhatsAppPhone(normalizedPhone)) {
+      return setAddErr('Enter a valid 10-digit Indian mobile number (e.g. 98765 43210).');
+    }
     setBusy(true);
     setAddErr('');
     try {
@@ -260,6 +279,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
         role: addRole,
         branch: addBranch,
         location: addLoc,
+        phone: normalizedPhone,
       });
       setShowAdd(false);
     } catch (err: unknown) {
@@ -271,12 +291,24 @@ export const UsersView: React.FC<UsersViewProps> = ({
 
   const openEdit = (u: DirectoryEntry) => {
     if (!canManageUser(me, u)) return;
+    const resolved = resolveUserPhone(u.docId, userPhoneLookup);
     setEditTarget(u);
     setEditName(u.name);
+    setEditPhone(resolved.phone || '');
     setEditRole(u.role);
     setEditBranch(u.branch);
     setEditLoc(u.location);
     setEditErr('');
+    if (!resolved.phone) {
+      getUserPrivateRecord(u.empId)
+        .then((priv) => {
+          const fallback = normalizeIndianPhone(priv?.whatsappPhone || priv?.phone);
+          if (fallback) {
+            setEditPhone((curr) => (curr ? curr : fallback));
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleEdit = async () => {
@@ -297,6 +329,10 @@ export const UsersView: React.FC<UsersViewProps> = ({
     const n = editName.trim();
     if (!n) return setEditErr('Name is required.');
     if (nameTaken(n, editTarget.empId)) return setEditErr('That name is already used.');
+    const normalizedPhone = normalizeIndianPhone(editPhone);
+    if (editPhone.trim() && !isValidIndianWhatsAppPhone(normalizedPhone)) {
+      return setEditErr('Enter a valid 10-digit Indian mobile number (e.g. 98765 43210).');
+    }
     setBusy(true);
     setEditErr('');
     try {
@@ -306,6 +342,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
         role: editRole,
         branch: editBranch,
         location: editLoc,
+        phone: normalizedPhone,
       });
       setEditTarget(null);
     } catch (err: unknown) {
@@ -363,13 +400,54 @@ export const UsersView: React.FC<UsersViewProps> = ({
     ? tasks.filter((t) => t.stage < t.path.length && t.path[t.stage] === delTarget.name).length
     : 0;
 
+  const handleExportDirectory = async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    const rows: (string | number)[][] = [
+      ['#', 'Full Name', 'User ID', 'Role', 'Branch', 'Location', 'Joined', 'Open Tasks', 'Sign-in Status'],
+      ...filtered.map((u, idx) => {
+        const directActive = isDirectLoginActive(u);
+        const needsActivation = u.empId !== 'developer' && !directActive;
+        return [
+          idx + 1,
+          u.name,
+          `@${u.empId}`,
+          u.role,
+          u.branch || 'All',
+          u.location || 'All',
+          u.joinedAt || '',
+          openTasksByName[u.name] || 0,
+          needsActivation ? 'Needs activation' : directActive ? 'Direct login active' : 'System',
+        ];
+      }),
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [6, 24, 18, 22, 16, 20, 14, 12, 20].map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, ws, 'Directory');
+    const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([out], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `KEJMIN-User-Directory-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
   return (
     <div className="view on" id="v-usr">
       {/* Header & Filter Control Panel */}
       <section className="usr-panel" aria-label="User management controls">
         <div className="usr-hd">
           <div className="usr-title-wrap">
-            <h3 className="usr-title">User management</h3>
+            <div className="usr-title-top">
+              <h3 className="usr-title">User Management &amp; Directory</h3>
+              <span className="usr-live-pill">Live Directory Active</span>
+            </div>
             <div className="usr-meta-line">
               <span>{directory.length} accounts</span>
               <span aria-hidden="true">·</span>
@@ -389,6 +467,17 @@ export const UsersView: React.FC<UsersViewProps> = ({
                 Reset filters
               </button>
             )}
+            <button
+              className="usr-btn usr-btn-secondary"
+              type="button"
+              disabled={filtered.length === 0}
+              onClick={handleExportDirectory}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+              </svg>
+              Export Directory
+            </button>
             {assignableRoleNames.length > 0 && (
               <button
                 className="usr-btn usr-btn-primary"
@@ -624,6 +713,7 @@ export const UsersView: React.FC<UsersViewProps> = ({
                   const directActive = isDirectLoginActive(u);
                   const needsActivation = u.empId !== 'developer' && !directActive;
                   const openCount = openTasksByName[u.name] || 0;
+                  const waInfo = resolveUserPhone(u.docId, userPhoneLookup);
 
                   return (
                     <tr
@@ -645,10 +735,30 @@ export const UsersView: React.FC<UsersViewProps> = ({
                             {u.name[0]}
                           </span>
                           <div className="usr-name-wrap">
-                            <span className="usr-name" title={u.name}>
-                              {u.name}
+                            <div className="usr-name-row">
+                              <span className="usr-name" title={u.name}>
+                                {u.name}
+                              </span>
+                              {waInfo.isReady ? (
+                                <span
+                                  className="wa-badge-ready"
+                                  title={`WhatsApp Ready: ${formatWhatsAppPhoneDisplay(waInfo.phone)}`}
+                                >
+                                  WA Ready
+                                </span>
+                              ) : (
+                                <span
+                                  className="wa-badge-nophone"
+                                  title="Add a 10-digit Indian mobile number to enable WhatsApp reminders"
+                                >
+                                  No Phone
+                                </span>
+                              )}
+                            </div>
+                            <span className="usr-mob-id">
+                              @{u.empId}
+                              {waInfo.isReady ? ` · ${formatWhatsAppPhoneDisplay(waInfo.phone)}` : ''}
                             </span>
-                            <span className="usr-mob-id">@{u.empId}</span>
                           </div>
                         </div>
                       </td>
@@ -764,7 +874,10 @@ export const UsersView: React.FC<UsersViewProps> = ({
             <div className="md usr-md">
               <div className="usr-md-hd">
                 <div>
-                  <h3>Add user</h3>
+                  <div className="usr-md-title-row">
+                    <h3>Add user</h3>
+                    <span className="usr-auth-badge">AUTH ENGINE</span>
+                  </div>
                   <p className="sub">Create a new employee account with direct User ID sign-in.</p>
                 </div>
                 <button
@@ -855,6 +968,33 @@ export const UsersView: React.FC<UsersViewProps> = ({
                     ))}
                   </select>
                 </div>
+                <div className="usr-mf usr-mf-full">
+                  <div className="wa-field-label-row">
+                    <label htmlFor="add-phone">WhatsApp Mobile Number</label>
+                    {addPhone.trim() ? (
+                      isValidIndianWhatsAppPhone(addPhone) ? (
+                        <span className="wa-badge-ready">
+                          WA Ready · {normalizeIndianPhone(addPhone)}
+                        </span>
+                      ) : (
+                        <span className="wa-badge-nophone">Needs 10-digit Indian mobile</span>
+                      )
+                    ) : (
+                      <span className="wa-badge-nophone">No Phone</span>
+                    )}
+                  </div>
+                  <input
+                    id="add-phone"
+                    type="tel"
+                    placeholder="e.g. 98765 43210 or +91-9876543210"
+                    value={addPhone}
+                    onChange={(e) => setAddPhone(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="usr-auth-info">
+                User will be able to sign in immediately with <b>@{addId || 'user.id'}</b> and this temporary password.
               </div>
 
               {addErr && <div className="er">{addErr}</div>}
@@ -954,6 +1094,29 @@ export const UsersView: React.FC<UsersViewProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+                <div className="usr-mf usr-mf-full">
+                  <div className="wa-field-label-row">
+                    <label htmlFor="edit-phone">WhatsApp Mobile Number</label>
+                    {editPhone.trim() ? (
+                      isValidIndianWhatsAppPhone(editPhone) ? (
+                        <span className="wa-badge-ready">
+                          WA Ready · {normalizeIndianPhone(editPhone)}
+                        </span>
+                      ) : (
+                        <span className="wa-badge-nophone">Needs 10-digit Indian mobile</span>
+                      )
+                    ) : (
+                      <span className="wa-badge-nophone">No Phone</span>
+                    )}
+                  </div>
+                  <input
+                    id="edit-phone"
+                    type="tel"
+                    placeholder="e.g. 98765 43210 or +91-9876543210"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                  />
                 </div>
               </div>
 

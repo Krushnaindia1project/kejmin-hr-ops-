@@ -13,7 +13,172 @@ export type ViewId =
   | 'blue'
   | 'usr'
   | 'log'
+  | 'mail'
   | 'prof';
+
+export type MailDepartment =
+  | 'Operations'
+  | 'Dispatch'
+  | 'Lab/Quality'
+  | 'Finance'
+  | 'HR'
+  | 'General';
+
+export type MailFolderId =
+  | 'all'
+  | 'important'
+  | 'finance'
+  | 'sent'
+  | 'drafts'
+  | MailDepartment
+  | 'spam';
+
+export interface MailAttachmentItem {
+  id?: string;
+  filename: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  attachmentId?: string;
+  messageId?: string;
+  contentId?: string;
+  inline?: boolean;
+  url?: string;
+  dataUrl?: string;
+  storagePath?: string;
+  uploadedBy?: string;
+  uploadedAt?: string;
+}
+
+export interface MailUpdateRecord {
+  id: string;
+  sender: string;
+  subject: string;
+  receivedAt: string;
+  bodySnippet: string;
+  senderName?: string;
+  senderEmail?: string;
+  recipient?: string;
+  to?: string;
+  cc?: string;
+  direction?: 'inbound' | 'sent' | 'draft';
+  folder?: string;
+  category?: string;
+  department?: string;
+  status?: string;
+  labels?: string[];
+  isDraft?: boolean;
+  draft?: boolean;
+  priority?: string;
+  urgent?: boolean;
+  spam?: boolean;
+  refMetric?: string;
+  summary?: string;
+  actionRequired?: string;
+  action_required?: string;
+  attachments?: string[];
+  attachmentDetails?: MailAttachmentItem[];
+  rawBody?: string;
+  bodyHtml?: string;
+  gmailMessageId?: string;
+  threadId?: string;
+}
+
+export interface ClassifiedMailItem extends MailUpdateRecord {
+  direction: 'inbound' | 'sent' | 'draft';
+  isDraft: boolean;
+  senderName: string;
+  senderEmail: string;
+  recipient?: string;
+  cc?: string;
+  department: MailDepartment;
+  formattedTimeIst: string;
+  sortMillis: number;
+  urgent: boolean;
+  spam: boolean;
+  refMetric: string;
+  summary: string;
+  actionRequired: string;
+  actionItems: string[];
+  attachments: string[];
+  attachmentDetails: MailAttachmentItem[];
+  rawBody: string;
+  bodyHtml?: string;
+  gmailMessageId?: string;
+  threadId?: string;
+  isNoise: boolean;
+  noiseReason?: string;
+}
+
+export interface MailDepartmentGroup {
+  department: MailDepartment;
+  items: ClassifiedMailItem[];
+  actionItems: { text: string; from: string; time: string; subject: string }[];
+}
+
+export interface MailTonnageStats {
+  outwardMt: number;
+  inwardMt: number;
+  totalMt: number;
+  vehicleCount: number;
+  detailLine: string;
+}
+
+export interface MailBriefingSummary {
+  dateStr: string;
+  totalRaw: number;
+  companyItems: ClassifiedMailItem[];
+  draftItems: ClassifiedMailItem[];
+  ignoredItems: ClassifiedMailItem[];
+  groups: MailDepartmentGroup[];
+  allActionItems: {
+    department: MailDepartment;
+    text: string;
+    from: string;
+    time: string;
+    subject: string;
+  }[];
+  tonnage: MailTonnageStats;
+  hasCompanyUpdates: boolean;
+  emptyMessage: string;
+}
+
+export interface MailAiExtracted {
+  department: MailDepartment;
+  refMetric: string;
+  urgent: boolean;
+  actionRequired: string;
+  summary: string;
+}
+
+export interface MailAiChatResponse {
+  title: string;
+  answer: string;
+  highlights: string[];
+  actionItems: string[];
+  matchedIds: string[];
+  extracted?: MailAiExtracted;
+}
+
+export interface MailAiQuickPeekResponse {
+  headline: string;
+  urgentDecisions: {
+    department: string;
+    action: string;
+    source: string;
+    metric: string;
+  }[];
+  dispatchAndDeals: {
+    sender: string;
+    metric: string;
+    summary: string;
+  }[];
+  financeUpdates: {
+    sender: string;
+    metric: string;
+    summary: string;
+  }[];
+  executiveShareText: string;
+}
 
 export type Priority = 'Low' | 'Medium' | 'High';
 export type RepeatMode = 'none' | 'daily';
@@ -53,12 +218,79 @@ export interface UserPrivate {
   authUid: string;
   email: string;
   phone: string;
+  whatsappPhone?: string;
   passwordHash: string;
   passwordSalt: string;
   twoStepEnabled: boolean;
   active: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export type WhatsAppConnectionStatus =
+  | 'connected'
+  | 'disconnected'
+  | 'qr'
+  | 'connecting'
+  | 'initializing';
+
+export interface WhatsAppSystemState {
+  status: WhatsAppConnectionStatus | string;
+  qr?: string | null;
+  phone?: string | null;
+  connectedNumber?: string | null;
+  number?: string | null;
+  name?: string | null;
+  command?: string | null;
+  updatedAt?: number | null;
+  error?: string | null;
+}
+
+export interface RtdbUserPhoneProfile {
+  userId?: string;
+  docId?: string;
+  empId?: string;
+  employeeId?: string;
+  authUid?: string;
+  name?: string;
+  fullName?: string;
+  email?: string;
+  department?: string;
+  branch?: string;
+  role?: string;
+  whatsappPhone?: string;
+  phone?: string;
+  mobile?: string;
+  contactNumber?: string;
+  updatedAt?: number;
+}
+
+export interface ResolvedUserPhoneInfo {
+  userId: string;
+  empId: string;
+  employeeName: string;
+  phone: string;
+  isReady: boolean;
+  directoryEntry?: DirectoryEntry;
+}
+
+export type WhatsAppQueueStatus = 'pending' | 'sent' | 'failed';
+
+export interface WhatsAppQueueItem {
+  id: string;
+  taskId: string;
+  userId: string;
+  employeeName: string;
+  phone: string;
+  resolvedPhone?: string;
+  department: string;
+  taskTitle: string;
+  dueDate: string;
+  message: string;
+  status: WhatsAppQueueStatus;
+  error?: string;
+  createdAt?: number;
+  sentAt?: number;
 }
 
 export interface RoleDefinition {
@@ -339,7 +571,152 @@ export const PERMISSIONS = [
   'Correct attendance',
   'Delete tasks',
   'Share Folder',
+  'Tickets',
+  'Mail update',
+  'View Reports',
+  'View Blueprint',
+  'WhatsApp Messaging, Log & Templates',
 ] as const;
+
+export type PermissionCategory =
+  | 'Tasks & Workflow'
+  | 'KPI & Reports'
+  | 'Attendance'
+  | 'Workspace Modules'
+  | 'Administration';
+
+export interface PermissionMeta {
+  index: number;
+  label: string;
+  shortLabel: string;
+  category: PermissionCategory;
+  description: string;
+}
+
+export const PERMISSION_CATEGORIES: PermissionCategory[] = [
+  'Tasks & Workflow',
+  'KPI & Reports',
+  'Attendance',
+  'Workspace Modules',
+  'Administration',
+];
+
+export const PERMISSION_META: PermissionMeta[] = [
+  {
+    index: 0,
+    label: 'Create tasks',
+    shortLabel: 'Create tasks',
+    category: 'Tasks & Workflow',
+    description: 'Create operational tasks & open Workflow builder launcher',
+  },
+  {
+    index: 1,
+    label: 'Design paths',
+    shortLabel: 'Design paths',
+    category: 'Tasks & Workflow',
+    description: 'Build and save reusable workflow path templates',
+  },
+  {
+    index: 2,
+    label: 'Approve / send back',
+    shortLabel: 'Send back',
+    category: 'Tasks & Workflow',
+    description: 'Send active workflow tasks back to a previous stage',
+  },
+  {
+    index: 8,
+    label: 'Delete tasks',
+    shortLabel: 'Delete tasks',
+    category: 'Tasks & Workflow',
+    description: 'Remove tasks permanently from the queue',
+  },
+  {
+    index: 12,
+    label: 'View Reports',
+    shortLabel: 'Reports',
+    category: 'KPI & Reports',
+    description: 'Access the Reports & Analytics dashboard',
+  },
+  {
+    index: 3,
+    label: 'View all KPI',
+    shortLabel: 'All KPI',
+    category: 'KPI & Reports',
+    description: 'View company-wide tasks, KPI scores, reports & team attendance',
+  },
+  {
+    index: 4,
+    label: 'Export reports',
+    shortLabel: 'Export Excel',
+    category: 'KPI & Reports',
+    description: 'Download Excel reports from Reports, Tasks & Attendance',
+  },
+  {
+    index: 7,
+    label: 'Correct attendance',
+    shortLabel: 'Fix attend.',
+    category: 'Attendance',
+    description: 'Correct employee check-in, check-out & attendance notes',
+  },
+  {
+    index: 9,
+    label: 'Share Folder',
+    shortLabel: 'Share Folder',
+    category: 'Workspace Modules',
+    description: 'Access Share Folder & company Drive file vault',
+  },
+  {
+    index: 10,
+    label: 'Tickets',
+    shortLabel: 'Tickets',
+    category: 'Workspace Modules',
+    description: 'Access Tickets desk to raise, track & update tickets',
+  },
+  {
+    index: 11,
+    label: 'Mail update',
+    shortLabel: 'Mail update',
+    category: 'Workspace Modules',
+    description: 'Access daily IST Mail update briefing & share summaries',
+  },
+  {
+    index: 13,
+    label: 'View Blueprint',
+    shortLabel: 'Blueprint',
+    category: 'Workspace Modules',
+    description: 'View system operational Blueprint documentation',
+  },
+  {
+    index: 14,
+    label: 'WhatsApp Messaging, Log & Templates',
+    shortLabel: 'WhatsApp',
+    category: 'Workspace Modules',
+    description: 'Send WhatsApp messages & task reminders, view WhatsApp Dispatch Log, and use Message Templates',
+  },
+  {
+    index: 5,
+    label: 'Manage roles',
+    shortLabel: 'Manage roles',
+    category: 'Administration',
+    description: 'Create custom roles & edit permissions for lower roles',
+  },
+  {
+    index: 6,
+    label: 'Manage users',
+    shortLabel: 'Manage users',
+    category: 'Administration',
+    description: 'Access User management to create, edit & reset staff logins',
+  },
+];
+
+export const BUILTIN_ROLE_DEFAULT_PERMS: Record<string, number[]> = {
+  Developer: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+  'Company Owner': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+  Finalizer: [0, 2, 3, 4, 9, 10, 11, 12, 13],
+  Auditor: [2, 3, 4, 9, 10, 12, 13],
+  'Process Coordinator': [0, 9, 10, 11, 12],
+  'Plant Staff': [0, 9, 10, 12],
+};
 
 export const BUILTIN_ROLES = [
   'Developer',
@@ -385,6 +762,37 @@ export function getRoleRank(roleName: string): number {
 
 export function isDeveloperRole(roleName: string): boolean {
   return roleName === 'Developer';
+}
+
+/**
+ * Task edit authorization:
+ * - Only Developer, Company Owner (Owner), and Auditor can edit tasks.
+ * - Process Coordinator and other roles cannot edit tasks (even ones they created).
+ */
+export function canEditTaskRole(roleName: string): boolean {
+  const normalized = (roleName || '').trim().toLowerCase();
+  return (
+    normalized === 'developer' ||
+    normalized === 'company owner' ||
+    normalized === 'owner' ||
+    normalized === 'auditor'
+  );
+}
+
+/**
+ * Roles & Access page visibility:
+ * - Only Developer, Company Owner (Owner), Finalizer, and Auditor can view the Roles & Access page.
+ * - Hidden for Process Coordinator, Plant Staff, and other roles.
+ */
+export function canViewRolesAccessRole(roleName: string): boolean {
+  const normalized = (roleName || '').trim().toLowerCase();
+  return (
+    normalized === 'developer' ||
+    normalized === 'company owner' ||
+    normalized === 'owner' ||
+    normalized === 'finalizer' ||
+    normalized === 'auditor'
+  );
 }
 
 /**

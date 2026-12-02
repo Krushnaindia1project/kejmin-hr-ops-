@@ -33,6 +33,9 @@ export interface CompanyDriveStatus {
   manuallyDisconnected?: boolean;
   hintEmail?: string | null;
   envChecklist?: DriveEnvChecklist | null;
+  liveTokenActive?: boolean;
+  needsSilentRefresh?: boolean;
+  pendingSyncCount?: number;
 }
 
 export interface DriveFolderResult {
@@ -183,6 +186,23 @@ export async function reconnectPermanentCompanyDriveOnServer(): Promise<CompanyD
 export async function disconnectCompanyDriveOnServer(): Promise<CompanyDriveStatus> {
   return fetchDriveApiJson<CompanyDriveStatus>('/api/drive/disconnect', {
     method: 'POST',
+  });
+}
+
+/**
+ * Best-effort background warming of existing Google Drive files into the persistent server Cloud Vault
+ * so previews and downloads remain available seamlessly across sessions.
+ */
+export async function warmCompanyDriveVault(
+  items: Array<{ driveFileId: string; firestoreDocId: string }>
+): Promise<{ cached: number; skipped: number }> {
+  if (!items.length) return { cached: 0, skipped: 0 };
+  return fetchDriveApiJson<{ cached: number; skipped: number }>('/api/drive/warm-vault', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ items: items.slice(0, 30) }),
   });
 }
 

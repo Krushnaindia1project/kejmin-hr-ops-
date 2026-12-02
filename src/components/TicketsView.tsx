@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import * as XLSX from 'xlsx';
 import {
   DirectoryEntry,
   Priority,
@@ -44,26 +43,26 @@ const STATUS_LIST: ReadonlyArray<[TicketStatus, string]> = [
 ];
 
 const STATUS_COLORS: Record<TicketStatus, string> = {
-  created: '#2e7cd6',
-  review: '#c89a1a',
-  resp: '#7a4fd3',
-  closed: '#2e9b5e',
-  reopen: '#d9422b',
+  created: '#2563EB',
+  review: '#D97706',
+  resp: '#4059AA',
+  closed: '#059669',
+  reopen: '#DC2626',
 };
 
 const BUILTIN_TYPES: Record<string, [string, string, string]> = {
-  bug: ['Bug', '#d92d20', 'B'],
-  task: ['Task', '#2e7cd6', 'T'],
-  story: ['Story', '#2e9b5e', 'S'],
-  epic: ['Epic', '#7a4fd3', 'E'],
-  incident: ['Incident', '#c8741a', '!'],
+  bug: ['Bug', '#DC2626', 'B'],
+  task: ['Task', '#2563EB', 'T'],
+  story: ['Story', '#059669', 'S'],
+  epic: ['Epic', '#1E3A8A', 'E'],
+  incident: ['Incident', '#D97706', '!'],
 };
 
 const PRIORITIES: Priority[] = ['High', 'Medium', 'Low'];
 const PRIORITY_COLORS: Record<Priority, string> = {
-  High: '#d9622b',
-  Medium: '#c89a1a',
-  Low: '#2e7cd6',
+  High: '#DC2626',
+  Medium: '#D97706',
+  Low: '#2563EB',
 };
 
 const ATTACHMENT_CATEGORIES: TicketAttachmentCategory[] = ['Inspection', 'Proof', 'Reference'];
@@ -488,17 +487,20 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [confirmState, previewAtt, showCreate, selectedTicketId]);
 
-  // Summary stats (computed on all tickets, matching reference)
+  // Summary stats (computed on all tickets)
   const todayIsoDate = localDateTimeOffset(0).slice(0, 10);
   const stats = useMemo(() => {
+    const open = tickets.filter((t) => t.status !== 'closed');
     return [
-      { label: 'Open', value: tickets.filter((t) => t.status !== 'closed').length },
-      { label: 'On review', value: tickets.filter((t) => t.status === 'review').length },
+      { label: 'OPEN TICKETS', value: open.length, cls: 'blue' },
+      { label: 'ON REVIEW', value: tickets.filter((t) => t.status === 'review').length, cls: 'amber' },
       {
-        label: 'Reported today',
+        label: 'REPORTED TODAY',
         value: tickets.filter((t) => (t.incident || '').slice(0, 10) === todayIsoDate).length,
+        cls: 'slate',
       },
-      { label: 'Closed', value: tickets.filter((t) => t.status === 'closed').length },
+      { label: 'CLOSED', value: tickets.filter((t) => t.status === 'closed').length, cls: 'green' },
+      { label: 'HIGH PRIORITY', value: open.filter((t) => t.pri === 'High').length, cls: 'red' },
     ];
   }, [tickets, todayIsoDate]);
 
@@ -759,7 +761,10 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
     setExportingExcel(true);
     try {
       const L = filteredTickets;
-      const allAtts = await fetchAllTicketAttachments();
+      const [allAtts, XLSX] = await Promise.all([
+        fetchAllTicketAttachments(),
+        import('xlsx'),
+      ]);
       const ticketMap = new Map(L.map((t) => [t.ticketId, t]));
       const visibleAtts = allAtts.filter((a) => ticketMap.has(a.ticketId));
       const allTypeKeys = [...Object.keys(BUILTIN_TYPES), ...customTypes];
@@ -982,12 +987,23 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
       {/* Top Action Header */}
       <div className="tkt-top">
         <div>
-          <h1>Tickets</h1>
+          <div className="tkt-title-row">
+            <h1>Support Tickets &amp; Operational Incident Center</h1>
+            <span className="tkt-desk-pill">OPS-DESK</span>
+          </div>
           <small>
-            {me.role} · {me.location}
+            {me.role} · {me.location} · {tickets.length} tracked ticket{tickets.length === 1 ? '' : 's'}
           </small>
         </div>
         <div className="tkt-top-r">
+          <button
+            type="button"
+            className="tkt-btn"
+            disabled={exportingExcel || tickets.length === 0}
+            onClick={() => void handleExportExcel()}
+          >
+            {exportingExcel ? 'Preparing Excel…' : 'Export Excel'}
+          </button>
           {isDev && (
             <button
               type="button"
@@ -1013,10 +1029,10 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
         </div>
       </div>
 
-      {/* 4 Summary KPI Stat Cards */}
+      {/* 5 Summary KPI Stat Cards */}
       <div className="tkt-stats">
         {stats.map((s) => (
-          <div key={s.label} className="tkt-stat">
+          <div key={s.label} className={`tkt-stat ${s.cls}`}>
             <span>{s.label}</span>
             <b>{s.value}</b>
           </div>
@@ -1104,10 +1120,21 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
         <>
           {filteredTickets.length === 0 ? (
             <div className="tkt-empty">
+              <div className="tkt-empty-ic" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M3 8a2 2 0 012-2h14a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 000-4V8z" />
+                  <path d="M10 6v12" strokeDasharray="2 2" />
+                </svg>
+              </div>
+              <h3>
+                {tickets.length === 0
+                  ? 'No support tickets yet'
+                  : 'No tickets match these filters'}
+              </h3>
               <p>
                 {tickets.length === 0
-                  ? 'No support tickets yet. Create your first ticket to start tracking issues.'
-                  : 'No tickets match these filters. Clear filters or create a ticket.'}
+                  ? 'Create your first operational ticket to track site incidents, approvals, or equipment issues.'
+                  : 'Adjust or clear active search filters, or log a new ticket.'}
               </p>
               <div className="tkt-empty-acts">
                 {hasActiveFilters && (
@@ -1415,14 +1442,39 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
               if (e.target === e.currentTarget && !createBusy) setShowCreate(false);
             }}
           >
-            <form className="tkt-panel" onSubmit={(e) => void handleCreateSubmit(e)}>
-              <h2 id="tkt-create-title">Create ticket</h2>
+            <form className="tkt-panel tkt-create-modal" onSubmit={(e) => void handleCreateSubmit(e)}>
+              <div className="tkt-c-hd">
+                <div className="tkt-c-hd-l">
+                  <div className="tkt-c-ic" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <path d="M3 8a2 2 0 012-2h14a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 000-4V8z" />
+                    </svg>
+                  </div>
+                  <h2 id="tkt-create-title">Create ticket</h2>
+                  <span className="tkt-c-badge">OPS-DESK</span>
+                </div>
+                <button
+                  type="button"
+                  className="al-icon-close"
+                  aria-label="Close create ticket modal"
+                  disabled={createBusy}
+                  onClick={() => setShowCreate(false)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M18 6L6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
               <div className="tkt-grid">
                 <div className="tkt-f full">
-                  <label htmlFor="tkt_n_t">Summary *</label>
+                  <div className="tkt-lbl-row">
+                    <label htmlFor="tkt_n_t">Summary *</label>
+                    <span className="tkt-char-cnt">{newTitle.length} / 160 chars</span>
+                  </div>
                   <input
                     id="tkt_n_t"
-                    placeholder="What needs to be done?"
+                    placeholder="Concise description of what needs attention or resolution..."
                     maxLength={160}
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
@@ -1507,10 +1559,26 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                   <label htmlFor="tkt_n_l">Labels (comma separated)</label>
                   <input
                     id="tkt_n_l"
-                    placeholder="ui, attendance"
+                    placeholder="ui, attendance, plant-1"
                     value={newLabels}
                     onChange={(e) => setNewLabels(e.target.value)}
                   />
+                  {newLabels
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean).length > 0 && (
+                    <div className="tkt-card-lbls" style={{ marginTop: 6 }}>
+                      {newLabels
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                        .map((lbl, idx) => (
+                          <span key={`${lbl}-${idx}`} className="tkt-lbl">
+                            {lbl}
+                          </span>
+                        ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="tkt-f full">
@@ -1518,14 +1586,15 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                   <textarea
                     id="tkt_n_ds"
                     maxLength={4000}
+                    placeholder="Provide detailed context, steps observed, or location details..."
                     value={newDesc}
                     onChange={(e) => setNewDesc(e.target.value)}
                   />
                 </div>
 
                 <div className="tkt-f full">
-                  <label htmlFor="tkt_n_f">Attachments (images or PDF)</label>
-                  <div className="tkt-row">
+                  <label htmlFor="tkt_n_f">Attachments (images or PDF evidence)</label>
+                  <div className="tkt-att-drop">
                     <select
                       value={newAttCat}
                       onChange={(e) => setNewAttCat(e.target.value as TicketAttachmentCategory)}
@@ -1580,7 +1649,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                 </div>
               </div>
 
-              <div className="tkt-row" style={{ justifyContent: 'flex-end' }}>
+              <div className="tkt-c-foot">
                 <button
                   type="button"
                   className="tkt-btn"

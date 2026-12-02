@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import * as XLSX from 'xlsx';
+import type { WorkSheet } from 'xlsx';
 import {
   AttendanceRecord,
   AttendanceSettings,
@@ -8,6 +8,7 @@ import {
   Holiday,
   ScoreEvent,
   TaskDoc,
+  ViewId,
 } from '../types';
 import {
   calcAttendanceStats,
@@ -15,6 +16,7 @@ import {
   calcDayStatus,
   calcWorkedHours,
   dayOffset,
+  initialsOf,
   localDateStr,
   nowTimeStr,
   pad,
@@ -35,11 +37,10 @@ interface ReportsViewProps {
   holidays: Holiday[];
   settings: AttendanceSettings;
   auditLogs: AuditLogEntry[];
+  onNavigate?: (view: ViewId) => void;
   onExportCsv: (meta: string) => void;
   onPrint: () => void;
 }
-
-const CHART_COLORS = ['#1d4f9f', '#c9772a', '#b83a2e'];
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   me,
@@ -53,6 +54,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   attendance,
   holidays,
   settings,
+  onNavigate,
   onExportCsv,
   onPrint,
 }) => {
@@ -358,6 +360,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       })
       .sort((a, b) => b.pts - a.pts || a.location.localeCompare(b.location));
 
+    const scoreVals = empRows.map((r) => r[1]).sort((a, b) => a - b);
+    const medianScore = scoreVals.length
+      ? scoreVals.length % 2 === 1
+        ? scoreVals[Math.floor(scoreVals.length / 2)]
+        : round1((scoreVals[scoreVals.length / 2 - 1] + scoreVals[scoreVals.length / 2]) / 2)
+      : 0;
+
     return {
       totalPts,
       completionRate: tk.length ? Math.round((doneCount / tk.length) * 100) : 0,
@@ -365,6 +374,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       inProgCount,
       doneCount,
       topPerformer: empRows[0]?.[0] || '-',
+      medianScore,
       empRows,
       locRows,
       trendVals,
@@ -405,65 +415,54 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     roleByName,
   ]);
 
-  const renderHBars = (rows: Array<[string, number]>, mx: number, suf = '') => {
-    if (!rows.length) return <div className="sub">No data for these filters.</div>;
-    return rows.map(([label, val]) => (
-      <div key={label} className="rep-hbar">
-        <span className="rep-hbar-lbl">{label}</span>
-        <div className="bar rep-hbar-track">
-          <i style={{ width: `${mx ? Math.max(0, (val / mx) * 100) : 0}%` }} />
-        </div>
-        <b className="rep-hbar-val">
-          {val}
-          {suf}
-        </b>
-      </div>
-    ));
-  };
-
-  const renderDonut = (slices: Array<[string, number, string]>) => {
+  const renderDonut = (slices: Array<[string, number, string]>, unitLabel = 'TOTAL') => {
     const total = slices.reduce((s, p) => s + p[1], 0);
     const denom = total || 1;
     let offset = 25;
     return (
       <div className="rep-donut-wrap">
-        <svg viewBox="0 0 42 42" width="140">
-          <circle
-            cx="21"
-            cy="21"
-            r="15.9155"
-            fill="none"
-            stroke="rgba(120,140,170,.2)"
-            strokeWidth="6"
-          />
-          {slices.map(([label, val, color]) => {
-            const pct = (val / denom) * 100;
-            const el = (
-              <circle
-                key={label}
-                cx="21"
-                cy="21"
-                r="15.9155"
-                fill="none"
-                stroke={color}
-                strokeWidth="6"
-                strokeDasharray={`${pct} ${100 - pct}`}
-                strokeDashoffset={offset}
-              />
-            );
-            offset -= pct;
-            return el;
-          })}
-          <text x="21" y="23" textAnchor="middle" style={{ fontSize: 8 }}>
-            {total}
-          </text>
-        </svg>
-        <div className="lgd" style={{ flexDirection: 'column', gap: 6 }}>
+        <div className="rep-donut-ring">
+          <svg viewBox="0 0 42 42" className="rep-donut-svg" aria-hidden="true">
+            <circle
+              cx="21"
+              cy="21"
+              r="15.9155"
+              fill="none"
+              stroke="rgba(148,163,184,.2)"
+              strokeWidth="5"
+            />
+            {slices.map(([label, val, color]) => {
+              const pct = (val / denom) * 100;
+              if (pct <= 0) return null;
+              const el = (
+                <circle
+                  key={label}
+                  cx="21"
+                  cy="21"
+                  r="15.9155"
+                  fill="none"
+                  stroke={color}
+                  strokeWidth="5"
+                  strokeDasharray={`${pct} ${100 - pct}`}
+                  strokeDashoffset={offset}
+                />
+              );
+              offset -= pct;
+              return el;
+            })}
+          </svg>
+          <div className="rep-donut-center-txt">
+            <span className="rep-donut-val">{total}</span>
+            <span className="rep-donut-lbl">{unitLabel}</span>
+          </div>
+        </div>
+        <div className="rep-donut-lgd">
           {slices.map(([label, val, color]) => (
-            <span key={label}>
-              <i style={{ background: color }} />
-              {label} · {val}
-            </span>
+            <div key={label} className="rep-donut-row">
+              <span className="rep-donut-dot" style={{ background: color }} />
+              <span className="rep-donut-name">{label}</span>
+              <b className="rep-donut-num">{val}</b>
+            </div>
           ))}
         </div>
       </div>
@@ -471,43 +470,91 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   };
 
   const renderTrendLine = (vals: number[], labels: string[]) => {
-    const w = 360;
-    const h = 150;
-    const m = Math.max(...vals, 1);
-    const x = (i: number) => 30 + (i * (w - 50)) / Math.max(1, vals.length - 1);
-    const y = (q: number) => h - 26 - (Math.max(0, q) / m) * (h - 50);
+    const w = 580;
+    const h = 136;
+    const padL = 32;
+    const padR = 24;
+    const padT = 26;
+    const padB = 24;
+    const maxVal = Math.max(...vals, 5);
+    const ticks = [0, Math.round(maxVal * 0.33), Math.round(maxVal * 0.66), Math.ceil(maxVal)];
+    const x = (i: number) =>
+      padL + (i * (w - padL - padR)) / Math.max(1, vals.length - 1);
+    const y = (q: number) =>
+      h - padB - (Math.max(0, q) / maxVal) * (h - padT - padB);
     const pts = vals.map((q, i) => `${x(i)},${y(q)}`).join(' ');
+    const areaPts = `${padL},${h - padB} ${pts} ${x(Math.max(0, vals.length - 1))},${h - padB}`;
+    const peakIdx = vals.reduce((best, val, idx) => (val >= vals[best] ? idx : best), 0);
     return (
-      <svg viewBox={`0 0 ${w} ${h}`} width="100%">
-        <line
-          x1="30"
-          y1={h - 26}
-          x2={w - 20}
-          y2={h - 26}
-          stroke="rgba(120,140,170,.4)"
+      <svg viewBox={`0 0 ${w} ${h}`} width="100%" className="rep-trend-svg">
+        <defs>
+          <linearGradient id="repAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#2563EB" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#2563EB" stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+        {ticks.map((tkVal, idx) => {
+          const yy = y(tkVal);
+          return (
+            <g key={idx}>
+              <line
+                x1={padL}
+                y1={yy}
+                x2={w - padR}
+                y2={yy}
+                stroke="rgba(148,163,184,.25)"
+                strokeDasharray={idx === 0 ? undefined : '3 3'}
+              />
+              <text x={padL - 8} y={yy + 3} textAnchor="end" className="rep-axis-txt">
+                {tkVal}
+              </text>
+            </g>
+          );
+        })}
+        <polygon points={areaPts} fill="url(#repAreaGrad)" />
+        <polyline
+          className="rep-trend-line"
+          points={pts}
+          fill="none"
+          stroke="#2563EB"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
         />
-        <polyline points={pts} fill="none" stroke="#1d4f9f" strokeWidth="2.5" />
-        {vals.map((q, i) => (
-          <g key={labels[i]}>
-            <circle cx={x(i)} cy={y(q)} r="4" fill="#c9772a" />
-            <text
-              x={x(i)}
-              y={y(q) - 9}
-              textAnchor="middle"
-              style={{ fontSize: 10 }}
-            >
-              {q}
-            </text>
-            <text
-              x={x(i)}
-              y={h - 8}
-              textAnchor="middle"
-              style={{ fontSize: 10, fontWeight: 400 }}
-            >
-              {labels[i]}
-            </text>
-          </g>
-        ))}
+        {vals.map((q, i) => {
+          const cx = x(i);
+          const cy = y(q);
+          const isPeak = i === peakIdx && q > 0;
+          return (
+            <g key={labels[i]}>
+              <circle
+                className={`rep-trend-dot${isPeak ? ' is-peak' : ''}`}
+                cx={cx}
+                cy={cy}
+                r={isPeak ? 5 : 3.5}
+                fill={isPeak ? '#2563EB' : '#FFFFFF'}
+                stroke="#2563EB"
+                strokeWidth="2.2"
+              />
+              {isPeak && (
+                <g transform={`translate(${Math.min(w - 46, Math.max(26, cx - 20))}, ${Math.max(4, cy - 26)})`}>
+                  <rect className="rep-peak-box" width="40" height="19" rx="5" fill="#0F296D" />
+                  <text
+                    x="20"
+                    y="13"
+                    textAnchor="middle"
+                    className="rep-peak-val"
+                  >
+                    {q}
+                  </text>
+                </g>
+              )}
+              <text x={cx} y={h - 8} textAnchor="middle" className="rep-axis-txt">
+                {labels[i]}
+              </text>
+            </g>
+          );
+        })}
       </svg>
     );
   };
@@ -515,6 +562,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const defaultFrom = useMemo(() => dayOffset(90), []);
   const defaultTo = useMemo(() => dayOffset(0), []);
   const monthStart = useMemo(() => `${td.slice(0, 7)}-01`, [td]);
+  const yearStart = useMemo(() => `${td.slice(0, 4)}-01-01`, [td]);
 
   const activePreset = useMemo(() => {
     if (toDate !== td) return '';
@@ -522,15 +570,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     if (fromDate === dayOffset(30)) return '30d';
     if (fromDate === dayOffset(90)) return '90d';
     if (fromDate === monthStart) return 'mtd';
+    if (fromDate === yearStart) return 'ytd';
     return '';
-  }, [fromDate, toDate, td, monthStart]);
+  }, [fromDate, toDate, td, monthStart, yearStart]);
 
-  const applyPreset = (preset: '7d' | '30d' | '90d' | 'mtd') => {
+  const applyPreset = (preset: '7d' | '30d' | '90d' | 'mtd' | 'ytd') => {
     setToDate(td);
     if (preset === '7d') setFromDate(dayOffset(7));
     else if (preset === '30d') setFromDate(dayOffset(30));
     else if (preset === '90d') setFromDate(dayOffset(90));
-    else setFromDate(monthStart);
+    else if (preset === 'mtd') setFromDate(monthStart);
+    else setFromDate(yearStart);
   };
 
   const hasCustomFilters =
@@ -561,8 +611,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ? 'Select role'
           : 'Detail filter';
 
-  const handleExport = () => {
+  const handleExport = async () => {
     if (!canExportReports) return;
+    const XLSX = await import('xlsx');
     const wb = XLSX.utils.book_new();
     const generatedAt = `${td} ${nowTimeStr()}`;
     const filterSummary = [
@@ -573,7 +624,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       `View: ${viewBy}${viewBy !== 'Overall' ? ` (${selectVal})` : ''}`,
     ].join('  |  ');
 
-    const autoSizeSheet = (ws: XLSX.WorkSheet, aoa: Array<Array<string | number>>) => {
+    const autoSizeSheet = (ws: WorkSheet, aoa: Array<Array<string | number>>) => {
       const colWidths: number[] = [];
       aoa.forEach((row, rIdx) => {
         if (rIdx <= 1) return; // skip banner title & filter line when sizing narrow columns
@@ -963,85 +1014,139 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     );
   };
 
+  const peakTrend = useMemo(() => {
+    const maxVal = Math.max(...reportData.trendVals, 0);
+    const idx = reportData.trendVals.lastIndexOf(maxVal);
+    return {
+      val: maxVal,
+      label: idx >= 0 ? reportData.trendLabels[idx] : '',
+    };
+  }, [reportData.trendVals, reportData.trendLabels]);
+
+  const avgOrgPace = useMemo(() => {
+    if (!reportData.branchDetails.length) return 0;
+    const sum = reportData.branchDetails.reduce((acc, b) => acc + b.pct, 0);
+    return Math.round(sum / reportData.branchDetails.length);
+  }, [reportData.branchDetails]);
+
+  const highPriCount = useMemo(
+    () => reportData.tk.filter((t) => t.priority === 'High' && t.status !== 'closed').length,
+    [reportData.tk]
+  );
+
+  const topLocShare = useMemo(() => {
+    const top = reportData.locRows[0];
+    if (!top || reportData.totalPts <= 0) return null;
+    return {
+      name: top[0],
+      pts: top[1],
+      pct: Math.round((top[1] / reportData.totalPts) * 1000) / 10,
+    };
+  }, [reportData.locRows, reportData.totalPts]);
+
+  const topEmpEntry = reportData.topPerformer !== '-' ? dirByName[reportData.topPerformer] : undefined;
+
   return (
     <div className="view on" id="v-rep">
-      <section className="rep-panel" aria-label="Reports and analytics filters">
-        <div className="rep-hd">
-          <div className="rep-title-wrap">
-            <h3 className="rep-title">Reports and analytics</h3>
-            <div className="rep-seg" role="group" aria-label="Quick date range">
-              {(
-                [
-                  ['7d', '7D'],
-                  ['30d', '30D'],
-                  ['90d', '90D'],
-                  ['mtd', 'MTD'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={activePreset === key ? 'on' : ''}
-                  onClick={() => applyPreset(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+      {/* Executive Page Header */}
+      <div className="rep-page-hd">
+        <div>
+          <div className="rep-title-row">
+            <h2>Reports &amp; Analytics</h2>
+          </div>
+          <p className="rep-sub">
+            Operational velocity, task throughput &amp; attendance compliance · {fromDate} to {toDate}
+          </p>
+        </div>
+
+        <div className="rep-head-r">
+          <div className="rep-seg" role="group" aria-label="Quick date range">
+            {(
+              [
+                ['7d', '7D'],
+                ['30d', '30D'],
+                ['90d', '90D'],
+                ['mtd', 'MTD'],
+                ['ytd', 'YTD'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={activePreset === key ? 'on' : ''}
+                onClick={() => applyPreset(key)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
-          <div className="rep-actions">
-            {hasCustomFilters && (
+          {canExportReports && (
+            <div className="rep-actions">
               <button
-                className="rep-btn rep-btn-ghost"
+                className="rep-btn rep-btn-secondary"
                 type="button"
-                onClick={handleResetFilters}
+                onClick={() => {
+                  onPrint();
+                  try {
+                    window.print();
+                  } catch {
+                    // ignore
+                  }
+                }}
               >
-                Reset
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 9V4h12v5" />
+                  <rect x="6" y="14" width="12" height="6" rx="1" />
+                  <path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2" />
+                </svg>
+                Print Report
               </button>
-            )}
-            {canExportReports && (
-              <>
-                <button
-                  className="rep-btn rep-btn-secondary"
-                  type="button"
-                  onClick={() => {
-                    onPrint();
-                    try {
-                      window.print();
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M6 9V4h12v5" />
-                    <rect x="6" y="14" width="12" height="6" rx="1" />
-                    <path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2" />
-                  </svg>
-                  Print
-                </button>
-                <button
-                  className="rep-btn rep-btn-primary"
-                  id="ex"
-                  type="button"
-                  onClick={handleExport}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
-                    <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
-                  </svg>
-                  Export Excel
-                </button>
-              </>
-            )}
+              <button
+                className="rep-btn rep-btn-primary"
+                id="ex"
+                type="button"
+                onClick={handleExport}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
+                  <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
+                </svg>
+                Export Excel
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Report Parameters Card */}
+      <section className="rep-panel" aria-label="Reports and analytics filters">
+        <div className="rep-hd">
+          <div className="rep-param-title">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 6h16M7 12h10M10 18h4" />
+            </svg>
+            <span>Report Parameters</span>
+          </div>
+          <div className="rep-param-acts">
+            <span className="rep-param-meta">
+              {reportData.employeeDetails.length} personnel · {reportData.tk.length} tasks matched
+            </span>
+            <button
+              className={`rep-btn rep-btn-ghost${hasCustomFilters ? ' is-active' : ''}`}
+              type="button"
+              disabled={!hasCustomFilters}
+              onClick={handleResetFilters}
+            >
+              Reset
+            </button>
           </div>
         </div>
 
         <div className="rep-body">
           <div className={`rep-filters${viewBy !== 'Overall' ? ' has-detail' : ''}`}>
             <div className="rep-field">
-              <label htmlFor="r1">From</label>
+              <label htmlFor="r1">Date From</label>
               <input
                 type="date"
                 id="r1"
@@ -1051,7 +1156,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
 
             <div className="rep-field">
-              <label htmlFor="r2">To</label>
+              <label htmlFor="r2">Date To</label>
               <input
                 type="date"
                 id="r2"
@@ -1067,7 +1172,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 value={branchFilter}
                 onChange={(e) => setBranchFilter(e.target.value)}
               >
-                <option value="All">All</option>
+                <option value="All">All Branches</option>
                 {branches.map((b) => (
                   <option key={b} value={b}>
                     {b}
@@ -1083,7 +1188,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 value={locFilter}
                 onChange={(e) => setLocFilter(e.target.value)}
               >
-                <option value="All">All</option>
+                <option value="All">All Locations</option>
                 {locations.map((l) => (
                   <option key={l} value={l}>
                     {l}
@@ -1099,7 +1204,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 value={empFilter}
                 onChange={(e) => setEmpFilter(e.target.value)}
               >
-                <option value="All">All</option>
+                <option value="All">All Personnel</option>
                 {empNames.map((n) => (
                   <option key={n} value={n}>
                     {n}
@@ -1109,7 +1214,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
 
             <div className="rep-field">
-              <label htmlFor="rv">View by</label>
+              <label htmlFor="rv">View Mode</label>
               <select
                 id="rv"
                 value={viewBy}
@@ -1118,7 +1223,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   setSelectVal('All');
                 }}
               >
-                <option value="Overall">Overall</option>
+                <option value="Overall">Comprehensive</option>
                 <option value="Employee wise">Employee wise</option>
                 <option value="Team wise">Team wise</option>
                 <option value="Role wise">Role wise</option>
@@ -1145,118 +1250,462 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </section>
 
-      <div className="grid" id="rk" style={{ marginTop: 16 }}>
-        {(
-          [
-            ['Total points', reportData.totalPts, '', 'Selected date range'],
-            [
-              'Completion rate',
-              `${reportData.completionRate}%`,
-              '',
-              `${reportData.doneCount} of ${reportData.tk.length} tasks completed`,
-            ],
-            [
-              'Overdue tasks',
-              reportData.overdueCount,
-              'r',
-              reportData.overdueCount === 0 ? 'All open tasks on track' : 'Requires attention',
-            ],
-            [
-              'Top performer',
-              reportData.topPerformer,
-              'o',
-              reportData.empRows[0] ? `${reportData.empRows[0][1]} pts in range` : 'No scores yet',
-            ],
-          ] as Array<[string, string | number, string, string]>
-        ).map(([label, val, cls, note], idx) => (
-          <div
-            key={label}
-            className="glass card"
-            style={{ animationDelay: `${idx * 0.08}s` }}
-          >
-            <div className="sub">{label}</div>
-            <div
-              className={`big ${cls}`}
-              style={label === 'Top performer' ? { fontSize: 22, paddingTop: 6 } : undefined}
-            >
-              {val}
+      {/* 4 KPI Metric Cards */}
+      <div className="rep-kpis" id="rk">
+        <div className="rep-kpi">
+          <div className="rep-kpi-top">
+            <div>
+              <span className="rep-kpi-lbl">Total Points</span>
+              <div className="rep-kpi-num-row">
+                <b>{reportData.totalPts}</b>
+                <small>pts aggregate</small>
+              </div>
             </div>
-            <div className="rep-kpi-sub">{note}</div>
+            <div className="rep-kpi-ic blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M12 2l2.9 6.2L22 9.2l-5 4.8 1.2 7L12 17.7 5.8 21 7 14 2 9.2l7.1-1z" />
+              </svg>
+            </div>
           </div>
-        ))}
+          <div className="rep-kpi-foot">
+            <div className="rep-kpi-meta">
+              <span className="rep-kpi-status blue">{reportData.orderedScores.length} score events</span>
+              <span>in selected range</span>
+            </div>
+            <div className="rep-kpi-bar">
+              <i style={{ width: reportData.totalPts > 0 ? '82%' : '0%' }} />
+            </div>
+          </div>
+        </div>
+
+        <div className="rep-kpi">
+          <div className="rep-kpi-top">
+            <div>
+              <span className="rep-kpi-lbl">Completion Rate</span>
+              <div className="rep-kpi-num-row">
+                <b>{reportData.completionRate}%</b>
+                <small>yield velocity</small>
+              </div>
+            </div>
+            <div className="rep-kpi-ic indigo" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M9 12l2 2 4-4" />
+              </svg>
+            </div>
+          </div>
+          <div className="rep-kpi-foot">
+            <div className="rep-kpi-meta">
+              <span className="rep-kpi-status blue">
+                {reportData.doneCount} of {reportData.tk.length}
+              </span>
+              <span>tasks resolved</span>
+            </div>
+            <div className="rep-kpi-bar">
+              <i style={{ width: `${reportData.completionRate}%` }} />
+            </div>
+          </div>
+        </div>
+
+        <div className="rep-kpi">
+          <div className="rep-kpi-top">
+            <div>
+              <span className="rep-kpi-lbl">Overdue Tasks</span>
+              <div className="rep-kpi-num-row">
+                <b style={reportData.overdueCount > 0 ? { color: 'var(--red)' } : undefined}>
+                  {reportData.overdueCount}
+                </b>
+                <small>impediments</small>
+              </div>
+            </div>
+            <div className="rep-kpi-ic slate" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+            </div>
+          </div>
+          <div className="rep-kpi-foot">
+            <div className="rep-kpi-meta">
+              <span className={`rep-kpi-status ${reportData.overdueCount === 0 ? 'ok' : 'warn'}`}>
+                {reportData.overdueCount === 0 ? 'On cadence' : 'Needs review'}
+              </span>
+              <span>{reportData.inProgCount} in progress</span>
+            </div>
+            <div className="rep-kpi-bar">
+              <i
+                style={{
+                  width: `${reportData.tk.length ? Math.round((reportData.overdueCount / reportData.tk.length) * 100) : 0}%`,
+                  background: reportData.overdueCount > 0 ? 'var(--red)' : 'var(--blue)',
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="rep-kpi">
+          <div className="rep-kpi-top">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <span className="rep-kpi-lbl">Top Performer</span>
+              <div className="rep-top-emp">
+                <span className="rep-top-av">
+                  {topEmpEntry?.photoUrl ? (
+                    <img src={topEmpEntry.photoUrl} alt={reportData.topPerformer} />
+                  ) : reportData.topPerformer !== '-' ? (
+                    initialsOf(reportData.topPerformer)
+                  ) : (
+                    '–'
+                  )}
+                </span>
+                <div className="rep-top-txt">
+                  <b className="rep-top-name">{reportData.topPerformer}</b>
+                  <span className="rep-top-role">
+                    {topEmpEntry?.designation || topEmpEntry?.role || 'No scored officer'}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="rep-kpi-ic amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M6 9H4a2 2 0 01-2-2V5h4M18 9h2a2 2 0 002-2V5h-4M6 4h12v6a6 6 0 01-12 0V4z" />
+              </svg>
+            </div>
+          </div>
+          <div className="rep-kpi-foot">
+            <div className="rep-kpi-meta rep-kpi-meta-split">
+              <span>Window leader</span>
+              <b className="rep-kpi-score">
+                {reportData.empRows[0] ? `${reportData.empRows[0][1]} pts` : '0 pts'}
+              </b>
+            </div>
+            <div className="rep-kpi-bar">
+              <i style={{ width: reportData.empRows[0]?.[1] ? '100%' : '0%' }} />
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div className="g2" id="rcx">
-        <div className="glass sec">
-          <h3>Employee scores (selected dates)</h3>
-          {renderHBars(reportData.empRows, reportData.empRows[0]?.[1] || 0)}
+      {/* 3-Column Analytical Row */}
+      <div className="rep-mid-grid" id="rcx">
+        <div className="rep-chart-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>Employee Scores</h3>
+              <p>Points scored in selected dates</p>
+            </div>
+            <span className="rep-card-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M5 20V10M12 20V4M19 20v-7" />
+              </svg>
+            </span>
+          </div>
+          <div className="rep-card-body">
+            {reportData.empRows.length === 0 ? (
+              <div className="sub">No points logged in selected date range.</div>
+            ) : (
+              reportData.empRows.slice(0, 5).map(([name, val], idx) => {
+                const maxV = Math.max(1, reportData.empRows[0]?.[1] || 1);
+                return (
+                  <div key={name} className="rep-rank-row">
+                    <div className="rep-rank-top">
+                      <span className="rep-rank-num">{idx + 1}</span>
+                      <span className="rep-rank-name">{name}</span>
+                      {name === me.name && <span className="rep-you-tag">You</span>}
+                      <b className="rep-rank-val">{val}</b>
+                    </div>
+                    <div className="rep-hbar-track">
+                      <i style={{ width: `${Math.min(100, (val / maxV) * 100)}%` }} />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          <div className="rep-card-foot">
+            <span>Median score: {reportData.medianScore} pts</span>
+            {onNavigate && (
+              <button type="button" className="rep-link-btn" onClick={() => onNavigate('kpi')}>
+                View full scoreboard →
+              </button>
+            )}
+          </div>
         </div>
-        <div className="glass sec">
-          <h3>Task status</h3>
-          {renderDonut([
-            ['Completed', reportData.doneCount, CHART_COLORS[0]],
-            ['In progress', reportData.inProgCount, CHART_COLORS[1]],
-            ['Overdue', reportData.overdueCount, CHART_COLORS[2]],
-          ])}
+
+        <div className="rep-chart-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>Task Status</h3>
+              <p>Lifecycle completion balance</p>
+            </div>
+            <span className="rep-card-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 3v9l6.4 6.4" />
+              </svg>
+            </span>
+          </div>
+          <div className="rep-card-body rep-donut-center">
+            {renderDonut(
+              [
+                ['Completed', reportData.doneCount, '#0B2E8A'],
+                ['In Progress', reportData.inProgCount, '#D97706'],
+                ['Overdue', reportData.overdueCount, '#DC2626'],
+              ],
+              'TOTAL'
+            )}
+          </div>
+          <div className="rep-card-foot">
+            <span>Efficiency rating</span>
+            <b className="rep-foot-strong">
+              {reportData.tk.length
+                ? `${Math.round(((reportData.tk.length - reportData.overdueCount) / reportData.tk.length) * 100)}% on schedule`
+                : 'No tasks'}
+            </b>
+          </div>
         </div>
-        <div className="glass sec">
-          <h3>Importance mix</h3>
-          {renderDonut([
-            ['Low', reportData.tk.filter((t) => t.priority === 'Low').length, CHART_COLORS[0]],
-            ['Medium', reportData.tk.filter((t) => t.priority === 'Medium').length, CHART_COLORS[1]],
-            ['High', reportData.tk.filter((t) => t.priority === 'High').length, CHART_COLORS[2]],
-          ])}
+
+        <div className="rep-chart-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>Importance Mix</h3>
+              <p>Priority distribution index</p>
+            </div>
+            <span className="rep-card-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="8" strokeDasharray="34 16" />
+              </svg>
+            </span>
+          </div>
+          <div className="rep-card-body rep-donut-center">
+            {renderDonut(
+              [
+                ['Low Priority', reportData.tk.filter((t) => t.priority === 'Low').length, '#2563EB'],
+                ['Medium', reportData.tk.filter((t) => t.priority === 'Medium').length, '#D97706'],
+                ['High Impact', reportData.tk.filter((t) => t.priority === 'High').length, '#0B2E8A'],
+              ],
+              'UNITS'
+            )}
+          </div>
+          <div className="rep-card-foot">
+            <span>Risk Index</span>
+            <b style={{ color: highPriCount > 0 ? '#B45309' : 'var(--blue)' }}>
+              {highPriCount === 0 ? 'Stable (0 Critical)' : `${highPriCount} High Priority Open`}
+            </b>
+          </div>
         </div>
-        <div className="glass sec">
-          <h3>Points trend, last 6 months</h3>
-          {renderTrendLine(reportData.trendVals, reportData.trendLabels)}
+      </div>
+
+      {/* 2-Column Velocity & Branch Row */}
+      <div className="rep-two-grid rep-velocity-row">
+        <div className="rep-chart-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>Points Trend Velocity</h3>
+              <p>Monthly aggregate performance across past 6 monitoring cycles</p>
+            </div>
+            {peakTrend.val > 0 && (
+              <span className="rep-peak-badge">
+                Peak: {peakTrend.val} in {peakTrend.label}
+              </span>
+            )}
+          </div>
+          <div className="rep-card-body">
+            {renderTrendLine(reportData.trendVals, reportData.trendLabels)}
+          </div>
+          <div className="rep-card-foot">
+            <span>
+              {peakTrend.val > 0
+                ? `Peak velocity recorded in ${peakTrend.label} (${peakTrend.val} pts)`
+                : 'Completed stages automatically plot monthly velocity'}
+            </span>
+            <b>{reportData.orderedScores.length} events</b>
+          </div>
         </div>
-        <div className="glass sec">
-          <h3>Branch completion</h3>
-          {renderHBars(reportData.branchRows, 100, '%')}
+
+        <div className="rep-chart-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>Branch Completion</h3>
+              <p>Regional fulfillment levels</p>
+            </div>
+            <span className="rep-card-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M4 21V5a2 2 0 012-2h6a2 2 0 012 2v16M14 11h4a2 2 0 012 2v8M8 7h2M8 11h2M8 15h2" />
+              </svg>
+            </span>
+          </div>
+          <div className="rep-card-body rep-branch-list">
+            {reportData.branchDetails.length === 0 ? (
+              <div className="sub">No branch tasks in selected filter window.</div>
+            ) : (
+              reportData.branchDetails.map((b) => (
+                <div key={b.branch} className="rep-branch-box">
+                  <div className="rep-branch-top">
+                    <b>{b.branch}</b>
+                    <strong>{b.pct}%</strong>
+                  </div>
+                  <div className="rep-hbar-track">
+                    <i style={{ width: `${b.pct}%` }} />
+                  </div>
+                  <div className="rep-branch-sub">
+                    {b.done} of {b.total} workflows cleared
+                    {b.overdue > 0 ? ` · ${b.overdue} overdue` : ''}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="rep-card-foot">
+            <span>Overall Org Pace</span>
+            <b className="rep-foot-strong">{avgOrgPace}% avg</b>
+          </div>
         </div>
-        <div className="glass sec">
-          <h3>Team score by location</h3>
-          {renderHBars(reportData.locRows, reportData.locRows[0]?.[1] || 0)}
+      </div>
+
+      {/* 2-Column Location & Attendance Engagement Row */}
+      <div className="rep-two-grid">
+        <div className="rep-chart-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>Team Score by Location</h3>
+              <p>Regional output breakdown</p>
+            </div>
+            <span className="rep-card-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M12 21s-6-5.3-6-10a6 6 0 1112 0c0 4.7-6 10-6 10z" />
+                <circle cx="12" cy="11" r="2.2" />
+              </svg>
+            </span>
+          </div>
+          <div className="rep-card-body rep-loc-body">
+            {reportData.locRows.length === 0 ? (
+              <div className="sub">No location scores in selected range.</div>
+            ) : (
+              <div className="rep-loc-list">
+                {reportData.locRows.map(([locName, pts]) => {
+                  const maxLocPts = Math.max(1, reportData.locRows[0]?.[1] || 1);
+                  const summary = reportData.locSummary.find((l) => l.location === locName);
+                  return (
+                    <div key={locName} className="rep-loc-row">
+                      <div className="rep-loc-top">
+                        <b>{locName}</b>
+                        <strong>{pts} pts</strong>
+                      </div>
+                      <div className="rep-hbar-track">
+                        <i style={{ width: `${Math.min(100, (pts / maxLocPts) * 100)}%` }} />
+                      </div>
+                      {summary && (
+                        <div className="rep-loc-sub">
+                          {summary.employees} member{summary.employees === 1 ? '' : 's'} · {summary.avgAtt}% avg attendance · {summary.hours}h logged
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {topLocShare && (
+              <div className="rep-loc-callout">
+                <b>Leading Hub: {topLocShare.name}</b>
+                <span>
+                  Accounts for {topLocShare.pct}% of logged points ({topLocShare.pts} pts)
+                </span>
+              </div>
+            )}
+          </div>
         </div>
-        <div className="glass sec">
-          <h3>Attendance rate</h3>
-          {renderHBars(reportData.attRows, 100, '%')}
+
+        <div className="rep-chart-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>Attendance &amp; Field Engagement Rate</h3>
+              <p>Shift compliance across active roster</p>
+            </div>
+            <span className="rep-roster-badge">
+              Active Roster: {reportData.employeeDetails.length} Member
+              {reportData.employeeDetails.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div className="rep-card-body">
+            {reportData.employeeDetails.length === 0 ? (
+              <div className="sub">No active employees match selected filters.</div>
+            ) : (
+              <div className="rep-att-grid">
+                {reportData.employeeDetails.slice(0, 6).map((item) => (
+                  <div key={item.emp.docId} className="rep-att-card">
+                    <div className="rep-att-av">
+                      {item.emp.photoUrl ? (
+                        <img src={item.emp.photoUrl} alt={item.emp.name} />
+                      ) : (
+                        initialsOf(item.emp.name)
+                      )}
+                    </div>
+                    <div className="rep-att-info">
+                      <div className="rep-att-name">{item.emp.name}</div>
+                      <div className="rep-att-role">{item.emp.designation || item.emp.role}</div>
+                    </div>
+                    <div className="rep-att-right">
+                      <div className="rep-att-bar">
+                        <i style={{ width: `${Math.min(100, item.stats.pct)}%` }} />
+                      </div>
+                      <b>{item.stats.pct}%</b>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="rep-card-foot">
+            <span>{reportData.orderedAttendance.length} attendance records in range</span>
+            {onNavigate && (
+              <button type="button" className="rep-link-btn" onClick={() => onNavigate('att')}>
+                Detailed Shift Log →
+              </button>
+            )}
+          </div>
         </div>
-        {viewBy !== 'Overall' && (
-          <div className="glass sec">
-            <h3>{viewBy} breakdown</h3>
-            <div className="tbl m-card-tbl">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{viewBy.replace(' wise', '')}</th>
-                    <th>Points</th>
-                    <th>Tasks</th>
-                    <th>Done</th>
-                    <th>Attendance</th>
-                    <th>Hours</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reportData.breakdownRows.map((row) => (
-                    <tr key={row.group}>
-                      <td data-label={viewBy.replace(' wise', '')}>
-                        <b>{row.group}</b>
-                      </td>
-                      <td data-label="Points">{row.pts}</td>
-                      <td data-label="Tasks">{row.tasks}</td>
-                      <td data-label="Done">{row.done}</td>
-                      <td data-label="Attendance">{row.attPct}%</td>
-                      <td data-label="Hours">{row.hours}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      </div>
+
+      {viewBy !== 'Overall' && (
+        <div className="rep-chart-card rep-breakdown-card">
+          <div className="rep-card-hd">
+            <div>
+              <h3>{viewBy} Breakdown</h3>
+              <p>Comparative performance across {reportData.breakdownRows.length} group{reportData.breakdownRows.length === 1 ? '' : 's'}</p>
             </div>
           </div>
-        )}
-      </div>
+          <div className="tbl m-card-tbl">
+            <table>
+              <thead>
+                <tr>
+                  <th>{viewBy.replace(' wise', '')}</th>
+                  <th className="rep-th-num">Members</th>
+                  <th className="rep-th-num">Points</th>
+                  <th className="rep-th-num">Tasks</th>
+                  <th className="rep-th-num">Done</th>
+                  <th className="rep-th-num">Attendance</th>
+                  <th className="rep-th-num">Hours</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reportData.breakdownRows.map((row) => (
+                  <tr key={row.group}>
+                    <td data-label={viewBy.replace(' wise', '')}>
+                      <b>{row.group}</b>
+                    </td>
+                    <td data-label="Members" className="rep-td-num">{row.members}</td>
+                    <td data-label="Points" className="rep-td-num">{row.pts}</td>
+                    <td data-label="Tasks" className="rep-td-num">{row.tasks}</td>
+                    <td data-label="Done" className="rep-td-num">{row.done}</td>
+                    <td data-label="Attendance" className="rep-td-num">{row.attPct}%</td>
+                    <td data-label="Hours" className="rep-td-num">{row.hours}h</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -44,6 +44,7 @@
         "authUid": { "type": "string", "maxLength": 128 },
         "email": { "type": "string", "maxLength": 200 },
         "phone": { "type": "string", "maxLength": 30 },
+        "whatsappPhone": { "type": "string", "maxLength": 20 },
         "passwordHash": { "type": "string", "minLength": 16, "maxLength": 128 },
         "passwordSalt": { "type": "string", "minLength": 8, "maxLength": 64 },
         "twoStepEnabled": { "type": "boolean" },
@@ -62,7 +63,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 60 },
         "branchScope": { "type": "string", "minLength": 1, "maxLength": 80 },
         "locationScope": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "permissions": { "type": "array", "description": "Permission indices 0..9 (max 20 items)" },
+        "permissions": { "type": "array", "description": "Permission indices 0..13 (max 20 items)" },
         "builtin": { "type": "boolean" },
         "orgId": { "type": "string", "enum": ["kejmin"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -249,7 +250,7 @@
     },
     "SharedFolder": {
       "title": "SharedFolder",
-      "description": "Shared folder metadata linked to Google Drive for team document organization.",
+      "description": "Shared folder metadata for Firebase Storage Share Folder team document organization.",
       "type": "object",
       "properties": {
         "folderId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -273,7 +274,7 @@
     },
     "SharedFile": {
       "title": "SharedFile",
-      "description": "Google Drive uploaded file metadata indexed for real-time team sharing and access.",
+      "description": "Firebase Storage uploaded file metadata indexed for real-time team sharing and access.",
       "type": "object",
       "properties": {
         "fileId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -282,8 +283,8 @@
         "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
         "sizeBytes": { "type": "number" },
         "driveFileId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "webViewLink": { "type": "string", "minLength": 1, "maxLength": 600 },
-        "webContentLink": { "type": "string", "maxLength": 600 },
+        "webViewLink": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "webContentLink": { "type": "string", "maxLength": 1000 },
         "branch": { "type": "string", "minLength": 1, "maxLength": 60 },
         "location": { "type": "string", "minLength": 1, "maxLength": 60 },
         "category": { "type": "string", "minLength": 1, "maxLength": 60 },
@@ -448,11 +449,11 @@
     },
     "/sharedFolders/{folderId}": {
       "schema": { "$ref": "#/entities/SharedFolder" },
-      "description": "Shared folders synced with Google Drive for team collaboration."
+      "description": "Shared folders stored for Firebase Storage team collaboration."
     },
     "/sharedFiles/{fileId}": {
       "schema": { "$ref": "#/entities/SharedFile" },
-      "description": "Files uploaded directly to Google Drive and shared with authorized team members."
+      "description": "Files uploaded directly to Firebase Storage and shared with authorized team members."
     },
     "/calendarTodos/{todoId}": {
       "schema": { "$ref": "#/entities/CalendarTodo" },

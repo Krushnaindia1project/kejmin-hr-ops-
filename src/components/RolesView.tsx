@@ -5,6 +5,9 @@ import {
   DirectoryEntry,
   getRoleRank,
   isDeveloperRole,
+  PERMISSION_CATEGORIES,
+  PERMISSION_META,
+  PermissionCategory,
   PERMISSIONS,
   RoleDefinition,
 } from '../types';
@@ -72,6 +75,22 @@ export const RolesView: React.FC<RolesViewProps> = ({
     if (!canGrantPermission(idx)) return list;
     return list.includes(idx) ? list.filter((x) => x !== idx) : [...list, idx].sort((a, b) => a - b);
   };
+
+  const grantableIndices = useMemo(
+    () => PERMISSION_META.map((m) => m.index).filter((idx) => canGrantPermission(idx)),
+    [isDev, myRolePermissions]
+  );
+
+  const groupedMeta = useMemo(() => {
+    const map = new Map<PermissionCategory, typeof PERMISSION_META>();
+    for (const cat of PERMISSION_CATEGORIES) {
+      map.set(
+        cat,
+        PERMISSION_META.filter((m) => m.category === cat)
+      );
+    }
+    return map;
+  }, []);
 
   const handleCreate = async () => {
     setCreateErr('');
@@ -197,18 +216,75 @@ export const RolesView: React.FC<RolesViewProps> = ({
     [roles]
   );
 
+  const renderPermissionGroups = (
+    selected: number[],
+    onChange: React.Dispatch<React.SetStateAction<number[]>>
+  ) => (
+    <div className="role-perm-sections">
+      {PERMISSION_CATEGORIES.map((cat) => {
+        const items = groupedMeta.get(cat) || [];
+        return (
+          <div key={cat} className="role-perm-group">
+            <div className="role-perm-group-hd">{cat}</div>
+            <div className="role-perm-grid">
+              {items.map((m) => {
+                const allowed = canGrantPermission(m.index);
+                const checked = selected.includes(m.index);
+                return (
+                  <label
+                    key={m.index}
+                    className={`role-perm-opt${checked ? ' on' : ''}${!allowed ? ' disabled' : ''}`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!allowed}
+                      checked={checked}
+                      onChange={() => onChange((cur) => togglePerm(cur, m.index))}
+                    />
+                    <span className="role-perm-copy">
+                      <b>{m.label}</b>
+                      <small>{m.description}</small>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div className="view on" id="v-roles">
       <div className="glass sec" style={{ marginTop: 0 }}>
-        <h3>Roles and access</h3>
+        <div className="role-head-bar">
+          <div>
+            <h3>Roles and access</h3>
+            <div className="sub">
+              Access controls across every operational page, module, and administrative action ({PERMISSIONS.length} permissions).
+            </div>
+          </div>
+          <span className="role-count-pill">
+            {visibleRoles.length} configurable role{visibleRoles.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
         <div className="tbl roles-dtbl">
           <table id="rt">
             <thead>
               <tr>
                 <th>Role</th>
                 <th>Scope</th>
-                {PERMISSIONS.map((p) => (
-                  <th key={p}>{p}</th>
+                <th>Access</th>
+                {PERMISSION_META.map((m) => (
+                  <th
+                    key={m.index}
+                    className="role-perm-th"
+                    title={`${m.category}: ${m.label} — ${m.description}`}
+                  >
+                    {m.shortLabel}
+                  </th>
                 ))}
                 {canManageRoles && <th />}
               </tr>
@@ -216,15 +292,27 @@ export const RolesView: React.FC<RolesViewProps> = ({
             <tbody>
               {visibleRoles.map((r) => {
                 const canEditThisRole = canManageRoles && canManageTargetRole(me.role, r.name);
+                const activeCount = PERMISSION_META.filter((m) =>
+                  r.permissions.includes(m.index)
+                ).length;
                 return (
                   <tr key={r.roleId}>
                     <td>
                       <b>{r.name}</b>
                     </td>
                     <td>{scopeText(r.branchScope, r.locationScope)}</td>
-                    {PERMISSIONS.map((_, idx) => (
-                      <td key={idx} className="ok">
-                        {r.permissions.includes(idx) ? '✓' : ''}
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <span className="role-access-cnt">
+                        {activeCount}/{PERMISSIONS.length}
+                      </span>
+                    </td>
+                    {PERMISSION_META.map((m) => (
+                      <td
+                        key={m.index}
+                        className="ok role-perm-td"
+                        title={`${m.label}: ${r.permissions.includes(m.index) ? 'Allowed' : 'Restricted'}`}
+                      >
+                        {r.permissions.includes(m.index) ? '✓' : '—'}
                       </td>
                     ))}
                     {canManageRoles && (
@@ -250,13 +338,17 @@ export const RolesView: React.FC<RolesViewProps> = ({
         <div className="m-only role-cards">
           {visibleRoles.map((r) => {
             const canEditThisRole = canManageRoles && canManageTargetRole(me.role, r.name);
-            const activePermNames = PERMISSIONS.filter((_, idx) => r.permissions.includes(idx));
+            const activePermNames = PERMISSION_META.filter((m) =>
+              r.permissions.includes(m.index)
+            ).map((m) => m.label);
             return (
               <div key={r.roleId} className="role-m-card">
                 <div className="role-m-hd">
                   <div>
                     <b>{r.name}</b>
-                    <div className="sub">{scopeText(r.branchScope, r.locationScope)}</div>
+                    <div className="sub">
+                      {scopeText(r.branchScope, r.locationScope)} · {activePermNames.length}/{PERMISSIONS.length} options
+                    </div>
                   </div>
                   {canManageRoles &&
                     (canEditThisRole ? (
@@ -273,7 +365,7 @@ export const RolesView: React.FC<RolesViewProps> = ({
                   {activePermNames.length ? (
                     activePermNames.join(' · ')
                   ) : (
-                    <span className="sub">Standard view access only</span>
+                    <span className="sub">Core workspace view access only</span>
                   )}
                 </div>
               </div>
@@ -281,16 +373,36 @@ export const RolesView: React.FC<RolesViewProps> = ({
           })}
         </div>
 
-        <div className="sub" style={{ marginTop: 10 }}>
-          Developer is not listed because it always has full, unrestricted access to every
-          screen and action. Non-Developer users can only modify roles strictly lower than
-          their own.
+        <div className="sub" style={{ marginTop: 12 }}>
+          Developer always has full, unrestricted access to every screen and action (including Activity Log).
+          Dashboard, Tasks, Attendance, KPI &amp; scores, and My profile are available to all signed-in staff,
+          while optional modules and privileged actions are governed by the role toggles above.
         </div>
       </div>
 
       {canCreateCustom && (
         <div className="glass sec" id="rf">
-          <h3>Create a custom role</h3>
+          <div className="role-head-bar">
+            <div>
+              <h3>Create a custom role</h3>
+              <div className="sub">
+                Assign branch/location scope and choose which app modules and actions this role can access.
+              </div>
+            </div>
+            <div className="role-quick-acts">
+              <button
+                type="button"
+                className="btn g"
+                onClick={() => setCheckedPerms([...grantableIndices])}
+              >
+                Select all
+              </button>
+              <button type="button" className="btn g" onClick={() => setCheckedPerms([])}>
+                Clear
+              </button>
+            </div>
+          </div>
+
           <div className="row">
             <div>
               <label htmlFor="rn">Role name</label>
@@ -333,27 +445,14 @@ export const RolesView: React.FC<RolesViewProps> = ({
             </div>
           </div>
 
-          <label>Permissions</label>
-          <div className="pc" id="pc">
-            {PERMISSIONS.map((p, i) => {
-              const allowed = canGrantPermission(i);
-              return (
-                <label key={p} style={!allowed ? { opacity: 0.5 } : undefined}>
-                  <input
-                    type="checkbox"
-                    disabled={!allowed}
-                    checked={checkedPerms.includes(i)}
-                    onChange={() => setCheckedPerms((cur) => togglePerm(cur, i))}
-                  />
-                  {p}
-                </label>
-              );
-            })}
-          </div>
+          <label style={{ marginTop: 14, display: 'block' }}>
+            App options &amp; permissions ({checkedPerms.length} selected)
+          </label>
+          {renderPermissionGroups(checkedPerms, setCheckedPerms)}
 
           {createErr && <div className="er">{createErr}</div>}
 
-          <div style={{ marginTop: 14 }}>
+          <div style={{ marginTop: 16 }}>
             <button
               className="btn"
               id="rcb"
@@ -372,8 +471,35 @@ export const RolesView: React.FC<RolesViewProps> = ({
           className="ov"
           onClick={(e) => e.target === e.currentTarget && setEditing(null)}
         >
-          <div className="md">
-            <h3>Edit role</h3>
+          <div className="md role-edit-md">
+            <div className="role-head-bar" style={{ marginBottom: 8 }}>
+              <h3 style={{ margin: 0 }}>Edit role · {editing.name}</h3>
+              <div className="role-quick-acts">
+                <button
+                  type="button"
+                  className="btn g"
+                  onClick={() =>
+                    setEditPerms((cur) => {
+                      const next = new Set(cur);
+                      grantableIndices.forEach((idx) => next.add(idx));
+                      return Array.from(next).sort((a, b) => a - b);
+                    })
+                  }
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  className="btn g"
+                  onClick={() =>
+                    setEditPerms((cur) => cur.filter((idx) => !canGrantPermission(idx)))
+                  }
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
             <label>Role name</label>
             <input
               value={editName}
@@ -387,41 +513,33 @@ export const RolesView: React.FC<RolesViewProps> = ({
               </div>
             )}
 
-            <label>Branch scope</label>
-            <select value={editSb} onChange={(e) => setEditSb(e.target.value)}>
-              {Array.from(new Set(['All', ...branches, editing.branchScope])).map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-
-            <label>Location scope</label>
-            <select value={editSl} onChange={(e) => setEditSl(e.target.value)}>
-              {Array.from(new Set(['All', ...locations, editing.locationScope])).map((l) => (
-                <option key={l} value={l}>
-                  {l}
-                </option>
-              ))}
-            </select>
-
-            <label>Permissions</label>
-            <div className="pc">
-              {PERMISSIONS.map((p, idx) => {
-                const allowed = canGrantPermission(idx);
-                return (
-                  <label key={p} style={!allowed ? { opacity: 0.5 } : undefined}>
-                    <input
-                      type="checkbox"
-                      disabled={!allowed}
-                      checked={editPerms.includes(idx)}
-                      onChange={() => setEditPerms((cur) => togglePerm(cur, idx))}
-                    />
-                    {p}
-                  </label>
-                );
-              })}
+            <div className="row" style={{ marginTop: 10 }}>
+              <div>
+                <label>Branch scope</label>
+                <select value={editSb} onChange={(e) => setEditSb(e.target.value)}>
+                  {Array.from(new Set(['All', ...branches, editing.branchScope])).map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label>Location scope</label>
+                <select value={editSl} onChange={(e) => setEditSl(e.target.value)}>
+                  {Array.from(new Set(['All', ...locations, editing.locationScope])).map((l) => (
+                    <option key={l} value={l}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+
+            <label style={{ marginTop: 12, display: 'block' }}>
+              App options &amp; permissions ({editPerms.length}/{PERMISSIONS.length} enabled)
+            </label>
+            {renderPermissionGroups(editPerms, setEditPerms)}
 
             {editErr && <div className="er">{editErr}</div>}
 
@@ -439,4 +557,3 @@ export const RolesView: React.FC<RolesViewProps> = ({
     </div>
   );
 };
-

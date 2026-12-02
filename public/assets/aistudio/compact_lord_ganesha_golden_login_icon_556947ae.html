@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Compact Lord Ganesha Golden Login Icon</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent !important;
+      background-color: transparent !important;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ==========================================================================
+       COMPACT 64x64 TRANSPARENT GOLDEN LINE-ART LORD GANESHA LOGIN ICON
+       Engineered for crisp contrast inside a white/light enterprise login card
+       ========================================================================== */
+    .ganesha-login-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 64px;
+      height: 64px;
+      background: transparent !important;
+      cursor: pointer;
+      user-select: none;
+      transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), filter 0.35s ease;
+    }
+
+    .ganesha-login-icon svg {
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      background: transparent !important;
+    }
+
+    .ganesha-login-icon:hover {
+      transform: scale(1.06);
+      filter: drop-shadow(0 2px 8px rgba(180, 83, 9, 0.28));
+    }
+
+    /* Bold, crisp line geometry for 48px-72px legibility on white backgrounds */
+    .g-icon-stroke {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+    }
+
+    .g-icon-tilak {
+      opacity: 0;
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+
+    /* Crisp 1.4s executive draw sequence followed by subtle shimmer & breath */
+    .ganesha-login-icon.is-animated .draw-crown {
+      animation:
+        gLineDraw 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.05s forwards,
+        gGoldPulse 4.2s ease-in-out 1.6s infinite;
+    }
+
+    .ganesha-login-icon.is-animated .draw-ears {
+      animation:
+        gLineDraw 0.95s cubic-bezier(0.22, 1, 0.36, 1) 0.2s forwards,
+        gGoldPulse 4.2s ease-in-out 1.75s infinite;
+    }
+
+    .ganesha-login-icon.is-animated .draw-trunk {
+      animation:
+        gLineDraw 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.32s forwards,
+        gGoldPulse 4.2s ease-in-out 1.9s infinite;
+    }
+
+    .ganesha-login-icon.is-animated .draw-tusk {
+      animation:
+        gLineDraw 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.72s forwards,
+        gGoldPulse 4.2s ease-in-out 2.05s infinite;
+    }
+
+    .ganesha-login-icon.is-animated .draw-tilak {
+      animation:
+        gTilakReveal 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.95s forwards,
+        gGoldPulse 4.2s ease-in-out 2.15s infinite;
+    }
+
+    @keyframes gLineDraw {
+      to {
+        stroke-dashoffset: 0;
+      }
+    }
+
+    @keyframes gTilakReveal {
+      0% {
+        opacity: 0;
+        transform: scale(0.4);
+      }
+      100% {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    /* Subtle, non-flashy executive shimmer & gentle breath */
+    @keyframes gGoldPulse {
+      0%, 100% {
+        filter: drop-shadow(0 0 0px rgba(217, 119, 6, 0));
+        opacity: 0.94;
+      }
+      50% {
+        filter: drop-shadow(0 1px 4px rgba(217, 119, 6, 0.42));
+        opacity: 1;
+      }
+    }
+  </style>
+</head>
+<body class="bg-transparent min-h-screen w-full flex flex-col items-center justify-center relative overflow-hidden">
+
+  <!-- Centered 64x64 Transparent Compact Golden Login Icon -->
+  <main class="flex-1 w-full flex items-center justify-center bg-transparent">
+    <div
+      id="ganeshaLoginIcon"
+      class="ganesha-login-icon is-animated"
+      onclick="replayIconAnimation()"
+      title="Click to replay golden line animation (64x64 Login Card Emblem)"
+      role="img"
+      aria-label="Lord Ganesha Compact Golden Line Emblem"
+    >
+      <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <!-- High-Contrast Antique-to-Bright Metallic Gold for White Login Card -->
+          <linearGradient id="kejminGoldRich" x1="10%" y1="5%" x2="90%" y2="95%">
+            <stop offset="0%" stop-color="#B45309" />
+            <stop offset="35%" stop-color="#D97706" />
+            <stop offset="68%" stop-color="#F59E0B" />
+            <stop offset="100%" stop-color="#B45309" />
+          </linearGradient>
+
+          <!-- Warm Highlight Gold Accent for Crown & Tilak -->
+          <linearGradient id="kejminGoldAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#D97706" />
+            <stop offset="50%" stop-color="#F59E0B" />
+            <stop offset="100%" stop-color="#92400E" />
+          </linearGradient>
+        </defs>
+
+        <!-- Three-Tier Mukut Crown -->
+        <path
+          class="g-icon-stroke draw-crown"
+          pathLength="100"
+          d="M 23 19.5 C 27 16, 37 16, 41 19.5"
+          stroke="url(#kejminGoldRich)"
+          stroke-width="2.5"
+        />
+        <path
+          class="g-icon-stroke draw-crown"
+          pathLength="100"
+          d="M 26 14.5 C 29 11.5, 35 11.5, 38 14.5"
+          stroke="url(#kejminGoldAccent)"
+          stroke-width="2.3"
+        />
+        <path
+          class="g-icon-stroke draw-crown"
+          pathLength="100"
+          d="M 29.5 10 L 32 7 L 34.5 10"
+          stroke="url(#kejminGoldRich)"
+          stroke-width="2.2"
+        />
+
+        <!-- Sacred Tilak Mark -->
+        <path
+          class="g-icon-stroke draw-tilak"
+          pathLength="100"
+          d="M 32 21.5 L 32 25.5"
+          stroke="url(#kejminGoldAccent)"
+          stroke-width="2.2"
+        />
+        <circle
+          class="g-icon-tilak draw-tilak"
+          cx="32"
+          cy="27.8"
+          r="1.35"
+          fill="#B45309"
+        />
+
+        <!-- Sweeping Left & Right Ears (Shurpakarna) -->
+        <path
+          class="g-icon-stroke draw-ears"
+          pathLength="100"
+          d="M 22.5 23 C 12.5 20.5, 8 28.5, 10.5 37.5 C 12.5 44, 19.5 45.5, 23 41"
+          stroke="url(#kejminGoldRich)"
+          stroke-width="2.6"
+        />
+        <path
+          class="g-icon-stroke draw-ears"
+          pathLength="100"
+          d="M 41.5 23 C 51.5 20.5, 56 28.5, 53.5 37.5 C 51.5 44, 44.5 45.5, 41 41"
+          stroke="url(#kejminGoldRich)"
+          stroke-width="2.6"
+        />
+
+        <!-- Iconic Curved Trunk (Vamavarta) -->
+        <path
+          class="g-icon-stroke draw-trunk"
+          pathLength="100"
+          d="M 26.5 26 C 28 33.5, 29.5 41.5, 26 48.5 C 23 54, 15.5 55.5, 13.5 50.5 C 12 46.8, 15.8 43.8, 19 45.8"
+          stroke="url(#kejminGoldRich)"
+          stroke-width="2.8"
+        />
+        <path
+          class="g-icon-stroke draw-trunk"
+          pathLength="100"
+          d="M 37.5 26 C 36.5 34.5, 36.5 43, 32 50.5 C 27.5 57.5, 16.5 59.5, 11.5 53.5"
+          stroke="url(#kejminGoldAccent)"
+          stroke-width="2.4"
+        />
+
+        <!-- Single Tusk (Ekadanta) -->
+        <path
+          class="g-icon-stroke draw-tusk"
+          pathLength="100"
+          d="M 39 36.5 C 43 38.5, 45.5 41.5, 45.5 44.5"
+          stroke="url(#kejminGoldRich)"
+          stroke-width="2.4"
+        />
+      </svg>
+    </div>
+  </main>
+
+  <!-- Minimal Transparent-Friendly Copy Button at Bottom -->
+  <footer class="pb-4 px-4 flex items-center justify-center bg-transparent">
+    <button
+      id="copyIconBtn"
+      type="button"
+      onclick="copyCompactLoginIcon()"
+      class="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium text-amber-700 hover:text-amber-600 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-600/30 transition active:scale-95 cursor-pointer"
+    >
+      <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+      </svg>
+      <span id="copyBtnLabel">Copy Compact Login Icon SVG</span>
+    </button>
+  </footer>
+
+  <!-- Subtle Status Toast (No alert() used) -->
+  <div
+    id="toastBanner"
+    class="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 translate-y-2 transition-all duration-300 bg-slate-900/90 text-amber-200 border border-amber-400/30 px-3.5 py-1.5 rounded-full text-xs font-medium shadow-md"
+    role="status"
+    aria-live="polite"
+  >
+    Compact 64x64 Login Icon SVG copied!
+  </div>
+
+  <script>
+    // Replay 1.4s golden line animation on click
+    function replayIconAnimation() {
+      const icon = document.getElementById('ganeshaLoginIcon');
+      if (!icon) return;
+      icon.classList.remove('is-animated');
+      void icon.offsetWidth;
+      icon.classList.add('is-animated');
+    }
+
+    // Copy self-contained <svg> + <style> ready for the KEJMIN OPS login card
+    function copyCompactLoginIcon() {
+      try {
+        const svgElement = document.querySelector('#ganeshaLoginIcon svg');
+        const svgMarkup = svgElement ? svgElement.outerHTML : '';
+
+        const loginCardSnippet = `<!-- KEJMIN OPS Login Card — Compact Animated Golden Lord Ganesha Emblem (64x64, Transparent) -->
+<style>
+  .ganesha-login-emblem {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    background: transparent;
+    transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), filter 0.35s ease;
+  }
+  .ganesha-login-emblem:hover {
+    transform: scale(1.06);
+    filter: drop-shadow(0 2px 8px rgba(180, 83, 9, 0.28));
+  }
+  .ganesha-login-emblem svg { width: 100%; height: 100%; overflow: visible; background: transparent; }
+  .g-icon-stroke {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+  }
+  .g-icon-tilak { opacity: 0; transform-box: fill-box; transform-origin: center; }
+  .draw-crown { animation: gLineDraw 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.05s forwards, gGoldPulse 4.2s ease-in-out 1.6s infinite; }
+  .draw-ears  { animation: gLineDraw 0.95s cubic-bezier(0.22, 1, 0.36, 1) 0.2s forwards, gGoldPulse 4.2s ease-in-out 1.75s infinite; }
+  .draw-trunk { animation: gLineDraw 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.32s forwards, gGoldPulse 4.2s ease-in-out 1.9s infinite; }
+  .draw-tusk  { animation: gLineDraw 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.72s forwards, gGoldPulse 4.2s ease-in-out 2.05s infinite; }
+  .draw-tilak { animation: gTilakReveal 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.95s forwards, gGoldPulse 4.2s ease-in-out 2.15s infinite; }
+  @keyframes gLineDraw { to { stroke-dashoffset: 0; } }
+  @keyframes gTilakReveal {
+    0%   { opacity: 0; transform: scale(0.4); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+  @keyframes gGoldPulse {
+    0%, 100% { filter: drop-shadow(0 0 0px rgba(217, 119, 6, 0)); opacity: 0.94; }
+    50%      { filter: drop-shadow(0 1px 4px rgba(217, 119, 6, 0.42)); opacity: 1; }
+  }
+</style>
+
+<div class="ganesha-login-emblem" aria-label="Lord Ganesha Emblem">
+  ${svgMarkup}
+</div>`;
+
+        const tempArea = document.createElement('textarea');
+        tempArea.value = loginCardSnippet;
+        tempArea.setAttribute('readonly', '');
+        tempArea.style.position = 'fixed';
+        tempArea.style.top = '-9999px';
+        document.body.appendChild(tempArea);
+        tempArea.select();
+        document.execCommand('copy');
+        document.body.removeChild(tempArea);
+
+        const label = document.getElementById('copyBtnLabel');
+        const toast = document.getElementById('toastBanner');
+        if (label) label.textContent = 'Copied!';
+        if (toast) {
+          toast.classList.remove('opacity-0', 'translate-y-2');
+          toast.classList.add('opacity-100', 'translate-y-0');
+        }
+
+        setTimeout(() => {
+          if (label) label.textContent = 'Copy Compact Login Icon SVG';
+          if (toast) {
+            toast.classList.remove('opacity-100', 'translate-y-0');
+            toast.classList.add('opacity-0', 'translate-y-2');
+          }
+        }, 2200);
+      } catch (err) {
+        console.error('Copy failed:', err);
+      }
+    }
+  </script>
+</body>
+</html>

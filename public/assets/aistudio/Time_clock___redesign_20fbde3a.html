@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Time clock</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#eef1f8;--card:#fff;--ink:#141a2e;--mute:#6b7390;--line:#e3e7f2;--track:#e8ebf5;
+--a:#2f5bd8;--b:#6a8dff;--work:#2f5bd8;--brk:#d98a1c;--off:#8a91aa;--danger:#c4382c;--chip:#f4f6fc;--shadow:0 1px 2px rgba(20,26,46,.04),0 12px 32px -12px rgba(30,50,120,.18)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0d1120;--card:#151b30;--ink:#eef1fb;--mute:#8c95b5;--line:#252d49;--track:#222a45;--a:#6a8dff;--b:#9db4ff;--work:#6a8dff;--brk:#f0a640;--off:#6f7898;--danger:#ff7a6e;--chip:#1c2340;--shadow:0 12px 32px -12px rgba(0,0,0,.6)}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0d1120;--card:#151b30;--ink:#eef1fb;--mute:#8c95b5;--line:#252d49;--track:#222a45;--a:#6a8dff;--b:#9db4ff;--work:#6a8dff;--brk:#f0a640;--off:#6f7898;--danger:#ff7a6e;--chip:#1c2340;--shadow:0 12px 32px -12px rgba(0,0,0,.6)}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:'Manrope',system-ui,sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}
+.card{width:100%;max-width:760px;background:var(--card);border-radius:24px;box-shadow:var(--shadow);padding:28px;display:grid;grid-template-columns:auto 1fr;gap:32px;align-items:center;transition:box-shadow .4s}
+.ring{position:relative;width:168px;height:168px}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg);overflow:visible}
+.ring .track{stroke:var(--track)}
+.ring .bar{stroke:url(#g);stroke-linecap:round;transition:stroke-dashoffset .9s cubic-bezier(.22,1,.36,1)}
+.ring .glow{filter:blur(7px);opacity:.35;stroke:var(--a);transition:opacity .4s}
+.card[data-s="break"] .glow,.card[data-s="out"] .glow{opacity:0}
+.ring .dot{fill:var(--card);stroke:var(--a);stroke-width:3}
+.ctr{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
+.ctr b{font-size:30px;font-weight:800;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.ctr span{font-size:12px;color:var(--mute);margin-top:2px}
+.ctr small{font-size:11px;color:var(--mute);margin-top:6px;font-variant-numeric:tabular-nums}
+.top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:700;padding:6px 12px 6px 10px;border-radius:99px;background:var(--chip);color:var(--work)}
+.pill i{width:8px;height:8px;border-radius:50%;background:currentColor;position:relative}
+.pill i::after{content:"";position:absolute;inset:0;border-radius:50%;background:currentColor;animation:ping 1.8s ease-out infinite}
+.card[data-s="break"] .pill{color:var(--brk)}
+.card[data-s="out"] .pill{color:var(--off)}
+.card[data-s="out"] .pill i::after{animation:none}
+@keyframes ping{0%{transform:scale(1);opacity:.55}100%{transform:scale(3);opacity:0}}
+.since{font-size:13px;color:var(--mute)}
+.time{font-size:clamp(38px,8vw,56px);font-weight:800;letter-spacing:-.04em;line-height:1.05;margin:10px 0 2px;font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:8px}
+.time .sec{color:var(--a);min-width:1.2ch}
+.time .ap{font-size:18px;font-weight:700;color:var(--mute);letter-spacing:0}
+.days{display:flex;gap:6px;margin:14px 0 18px}
+.days span{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;color:var(--mute);background:var(--chip)}
+.days span.on{background:var(--a);color:#fff;box-shadow:0 6px 14px -4px var(--a)}
+.days span.done{color:var(--a)}
+.actions{display:flex;gap:10px;flex-wrap:wrap}
+button{font:inherit;font-size:14px;font-weight:700;border:1.5px solid var(--line);background:var(--card);color:var(--ink);padding:11px 20px;border-radius:14px;cursor:pointer;transition:transform .15s,background .2s,border-color .2s,opacity .2s,box-shadow .2s}
+button:hover:not(:disabled){transform:translateY(-2px);border-color:var(--a)}
+button:active:not(:disabled){transform:scale(.96)}
+button:focus-visible{outline:3px solid var(--b);outline-offset:2px}
+button:disabled{opacity:.4;cursor:not-allowed}
+.primary{background:linear-gradient(135deg,var(--a),var(--b));border-color:transparent;color:#fff}
+.primary:hover:not(:disabled){box-shadow:0 10px 20px -8px var(--a);border-color:transparent}
+.danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,transparent)}
+.danger:hover:not(:disabled){background:color-mix(in srgb,var(--danger) 10%,transparent);border-color:var(--danger)}
+.tick{animation:tick .35s ease}
+@keyframes tick{0%{transform:translateY(-4px);opacity:.3}100%{transform:none;opacity:1}}
+@media(max-width:620px){.card{grid-template-columns:1fr;justify-items:center;text-align:center;gap:20px}.top,.days,.actions,.time{justify-content:center}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main class="card" id="card" data-s="work">
+  <div class="ring" aria-label="Time worked today">
+    <svg viewBox="0 0 120 120">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--a)"/><stop offset="1" stop-color="var(--b)"/></linearGradient></defs>
+      <circle class="track" cx="60" cy="60" r="52" fill="none" stroke-width="9"/>
+      <circle class="bar glow" id="glow" cx="60" cy="60" r="52" fill="none" stroke-width="9"/>
+      <circle class="bar" id="bar" cx="60" cy="60" r="52" fill="none" stroke-width="9"/>
+      <g id="knob"><circle class="dot" cx="112" cy="60" r="5.5"/></g>
+    </svg>
+    <div class="ctr"><b id="worked">0h 00m</b><span>worked today</span><small id="goal">of 8h goal</small></div>
+  </div>
+  <div>
+    <div class="top"><span class="pill"><i></i><em id="status" style="font-style:normal">Working</em></span><span class="since" id="since"></span></div>
+    <div class="time" id="time"></div>
+    <div class="days" id="days"></div>
+    <div class="actions">
+      <button class="primary" id="in">Clock in</button>
+      <button id="brk">Start break</button>
+      <button class="danger" id="out">Clock out</button>
+    </div>
+  </div>
+</main>
+<script>
+(function(){
+  var GOAL=8*3600, C=2*Math.PI*52;
+  var $=function(i){return document.getElementById(i)};
+  var card=$('card'),bar=$('bar'),glow=$('glow'),knob=$('knob');
+  bar.style.strokeDasharray=glow.style.strokeDasharray=C;
+  var state='work', now=Date.now();
+  var clockIn=now-(5*3600+33*60)*1000;   // demo: clocked in 5h 33m ago, matches the screenshot
+  var breakMs=0, breakStart=null, endAt=null;
+  function pad(n){return String(n).padStart(2,'0')}
+  function hm(s){return Math.floor(s/3600)+'h '+pad(Math.floor(s%3600/60))+'m'}
+  function workedSec(){
+    var end=endAt||Date.now(), br=breakMs+(breakStart?end-breakStart:0);
+    return Math.max(0,Math.floor((end-clockIn-br)/1000));
+  }
+  var days=['S','M','T','W','T','F','S'],today=new Date().getDay();
+  $('days').innerHTML=days.map(function(d,i){return '<span class="'+(i===today?'on':i<today?'done':'')+'">'+d+'</span>'}).join('');
+  var lastSec=-1;
+  function render(){
+    var d=new Date(), s=workedSec();
+    var h=d.getHours()%12||12, ap=d.getHours()>=12?'pm':'am';
+    var secEl=document.getElementById('sec');
+    if(!secEl){$('time').innerHTML='<span id="hm"></span><span class="sec" id="sec"></span><span class="ap" id="ap"></span>';secEl=$('sec')}
+    $('hm').textContent=h+':'+pad(d.getMinutes())+':';
+    if(d.getSeconds()!==lastSec){secEl.textContent=pad(d.getSeconds());secEl.classList.remove('tick');void secEl.offsetWidth;secEl.classList.add('tick');lastSec=d.getSeconds()}
+    $('ap').textContent=ap;
+    $('worked').textContent=hm(s);
+    var p=Math.min(1,s/GOAL);
+    bar.style.strokeDashoffset=glow.style.strokeDashoffset=C*(1-p);
+    knob.style.transform='rotate('+(p*360)+'deg)';knob.style.transformOrigin='60px 60px';
+    knob.style.transition='transform .9s cubic-bezier(.22,1,.36,1)';
+    var left=GOAL-s;$('goal').textContent=left>0?hm(left)+' to go':'Goal reached';
+    var ci=new Date(clockIn);
+    $('since').textContent='Clocked in at '+pad(ci.getHours())+':'+pad(ci.getMinutes());
+  }
+  function set(s){
+    state=s;card.dataset.s=s;
+    $('status').textContent={work:'Working',break:'On break',out:'Clocked out',idle:'Not clocked in'}[s];
+    $('in').disabled=s==='work'||s==='break';
+    $('brk').disabled=s==='out'||s==='idle';
+    $('brk').textContent=s==='break'?'End break':'Start break';
+    $('out').disabled=s==='out'||s==='idle';
+  }
+  $('in').onclick=function(){clockIn=Date.now();breakMs=0;breakStart=null;endAt=null;set('work');render()};
+  $('brk').onclick=function(){
+    if(state==='work'){breakStart=Date.now();set('break')}
+    else if(state==='break'){breakMs+=Date.now()-breakStart;breakStart=null;set('work')}
+    render();
+  };
+  $('out').onclick=function(){
+    if(breakStart){breakMs+=Date.now()-breakStart;breakStart=null}
+    endAt=Date.now();set('out');render();
+  };
+  // sweep-in animation on load
+  bar.style.strokeDashoffset=glow.style.strokeDashoffset=C;
+  set('work');
+  setTimeout(render,120);
+  setInterval(function(){if(state!=='out')render();else{var d=new Date();render()}},250);
+})();
+</script>
+</body>
+</html>

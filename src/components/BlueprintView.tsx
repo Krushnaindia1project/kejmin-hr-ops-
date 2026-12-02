@@ -12,13 +12,13 @@ export const BlueprintView: React.FC = () => {
               CLIENT · React/Vite PWA (this UI) · glass design · Web + Mobile · Bengaluru office
               + Plant 1 + Plant 2
             </text>
-            <path d="M380 62v28" stroke="#ff8a1f" strokeWidth="2" />
+            <path d="M380 62v28" stroke="#D97706" strokeWidth="2" />
             <rect className="bx bxo" x="10" y="90" width="740" height="52" rx="12" />
             <text x="30" y="120">
               API LAYER · Cloud Run / Firebase Functions · RBAC middleware · Workflow engine ·
               Scoring engine
             </text>
-            <path d="M380 142v28" stroke="#ff8a1f" strokeWidth="2" />
+            <path d="M380 142v28" stroke="#D97706" strokeWidth="2" />
             <rect className="bx" x="10" y="170" width="240" height="64" rx="12" />
             <text x="26" y="196">
               Firebase Auth
@@ -110,7 +110,7 @@ export const BlueprintView: React.FC = () => {
                 Plant Staff
               </text>
             </g>
-            <g stroke="#1456d9" strokeWidth="2">
+            <g stroke="#2563EB" strokeWidth="2">
               <path d="M115 53h20M245 53h20M375 53h20M505 53h20M635 53h20" />
             </g>
           </svg>

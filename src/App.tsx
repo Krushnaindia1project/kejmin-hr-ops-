@@ -1,10 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   auth,
   clearDriveAccessToken,
-  googleProvider,
-  setDriveAccessToken,
   signInEmployeeWithPassword,
 } from './firebase';
 import {
@@ -13,6 +11,8 @@ import {
   AuditLogEntry,
   BOOTSTRAP_ADMIN_EMAIL,
   CalendarTodo,
+  canEditTaskRole,
+  canViewRolesAccessRole,
   DEFAULT_BRANCHES,
   DEFAULT_LOCATIONS,
   DirectoryEntry,
@@ -23,6 +23,7 @@ import {
   PERMISSIONS,
   Priority,
   RoleDefinition,
+  RtdbUserPhoneProfile,
   ScoreEvent,
   SharedFileDoc,
   SharedFolderDoc,
@@ -30,6 +31,8 @@ import {
   TaskDoc,
   UserPrivate,
   ViewId,
+  WhatsAppQueueItem,
+  WhatsAppSystemState,
   WorkflowPath,
 } from './types';
 import {
@@ -54,9 +57,7 @@ import {
   deleteSharedFolderRecord,
   deleteTaskRecord,
   fetchLoginSlotVersion,
-  findDirectoryByAuthUid,
   getDirectoryEntryByEmpId,
-  getDirectoryList,
   getUserPrivateRecord,
   logAuditEvent,
   markAllNotificationsRead,
@@ -68,8 +69,13 @@ import {
   seedOrganizationDataIfNeeded,
   sendBackTask,
   subscribeAuditLog,
-  subscribeOrgData,
+  subscribeCalendarTodos,
+  subscribeCoreOrgData,
+  subscribeSecondaryOrgData,
+  subscribeShareFolderData,
+  subscribeWorkflowPaths,
   syncAllAuthBindingSlots,
+  syncBuiltInRoleAppPermissions,
   syncDailyRecurringTasks,
   toggleBreakToday,
   updateCalendarTodo,
@@ -80,26 +86,86 @@ import {
   updateSharedFolderRecord,
   updateTaskDetails,
 } from './services/firestoreService';
-import { connectCompanyDriveOnServer, fetchCompanyDriveStatus } from './services/driveService';
+import {
+  buildUserPhoneLookup,
+  enqueueMissingPhoneLog,
+  enqueueWhatsAppReminder,
+  fetchServerWhatsAppStatus,
+  formatWhatsAppPhoneDisplay,
+  getCachedWhatsAppStatus,
+  isValidIndianWhatsAppPhone,
+  normalizeIndianPhone,
+  resolveUserPhone,
+  subscribeRtdbUsers,
+  subscribeWhatsAppQueue,
+  subscribeWhatsAppSystem,
+  syncUserPhoneToRtdb,
+} from './services/whatsappService';
 import { todayStr } from './utils/crypto';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginView } from './components/LoginView';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { DashboardView } from './components/DashboardView';
-import { TasksView } from './components/TasksView';
-import { ShareFolderView } from './components/ShareFolderView';
-import { WorkflowBuilderView } from './components/WorkflowBuilderView';
-import { KpiView } from './components/KpiView';
-import { AttendanceView } from './components/AttendanceView';
-import { ReportsView } from './components/ReportsView';
-import { RolesView } from './components/RolesView';
-import { UsersView } from './components/UsersView';
-import { ProfileView } from './components/ProfileView';
-import { LogView } from './components/LogView';
-import { BlueprintView } from './components/BlueprintView';
 import { LoadingScreen } from './components/LoadingScreen';
-import { TicketsView } from './components/TicketsView';
+import { WhatsAppModal } from './components/WhatsAppModal';
+
+// Code-split heavy workspace views so initial startup only downloads Login + Shell + Dashboard
+const loadTasksView = () => import('./components/TasksView').then((m) => ({ default: m.TasksView }));
+const loadShareFolderView = () =>
+  import('./components/ShareFolderView').then((m) => ({ default: m.ShareFolderView }));
+const loadWorkflowBuilderView = () =>
+  import('./components/WorkflowBuilderView').then((m) => ({ default: m.WorkflowBuilderView }));
+const loadKpiView = () => import('./components/KpiView').then((m) => ({ default: m.KpiView }));
+const loadAttendanceView = () =>
+  import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }));
+const loadReportsView = () => import('./components/ReportsView').then((m) => ({ default: m.ReportsView }));
+const loadRolesView = () => import('./components/RolesView').then((m) => ({ default: m.RolesView }));
+const loadUsersView = () => import('./components/UsersView').then((m) => ({ default: m.UsersView }));
+const loadProfileView = () => import('./components/ProfileView').then((m) => ({ default: m.ProfileView }));
+const loadLogView = () => import('./components/LogView').then((m) => ({ default: m.LogView }));
+const loadBlueprintView = () =>
+  import('./components/BlueprintView').then((m) => ({ default: m.BlueprintView }));
+const loadTicketsView = () => import('./components/TicketsView').then((m) => ({ default: m.TicketsView }));
+const loadMailUpdateView = () =>
+  import('./components/MailUpdateView').then((m) => ({ default: m.MailUpdateView }));
+
+const TasksView = lazy(loadTasksView);
+const ShareFolderView = lazy(loadShareFolderView);
+const WorkflowBuilderView = lazy(loadWorkflowBuilderView);
+const KpiView = lazy(loadKpiView);
+const AttendanceView = lazy(loadAttendanceView);
+const ReportsView = lazy(loadReportsView);
+const RolesView = lazy(loadRolesView);
+const UsersView = lazy(loadUsersView);
+const ProfileView = lazy(loadProfileView);
+const LogView = lazy(loadLogView);
+const BlueprintView = lazy(loadBlueprintView);
+const TicketsView = lazy(loadTicketsView);
+const MailUpdateView = lazy(loadMailUpdateView);
+
+const VIEW_PRELOADERS: Partial<Record<ViewId, () => Promise<unknown>>> = {
+  tasks: loadTasksView,
+  share: loadShareFolderView,
+  flow: loadWorkflowBuilderView,
+  kpi: loadKpiView,
+  att: loadAttendanceView,
+  rep: loadReportsView,
+  roles: loadRolesView,
+  usr: loadUsersView,
+  prof: loadProfileView,
+  log: loadLogView,
+  blue: loadBlueprintView,
+  tickets: loadTicketsView,
+  mail: loadMailUpdateView,
+};
+
+const preloadViewChunk = (v: ViewId) => {
+  const loader = VIEW_PRELOADERS[v];
+  if (loader) {
+    void loader().catch(() => {});
+  }
+};
 
 const DEFAULT_SETTINGS: AttendanceSettings = {
   settingId: 'attendance',
@@ -120,7 +186,6 @@ function KejminOpsApp() {
       return null;
     }
   });
-  const [signedOutBanner, setSignedOutBanner] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
 
   // Firestore synced collections
@@ -140,12 +205,38 @@ function KejminOpsApp() {
   const [calendarTodos, setCalendarTodos] = useState<CalendarTodo[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketDoc[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLogsLoaded, setAuditLogsLoaded] = useState(false);
   const [myPrivate, setMyPrivate] = useState<UserPrivate | null>(null);
   const [boundEmpIds, setBoundEmpIds] = useState<string[] | null>(null);
 
+  // WhatsApp RTDB live state (hydrated immediately from remembered session cache until RTDB syncs)
+  const [whatsappStatus, setWhatsappStatus] = useState<WhatsAppSystemState>(() =>
+    getCachedWhatsAppStatus()
+  );
+  const [rtdbUsers, setRtdbUsers] = useState<Record<string, RtdbUserPhoneProfile>>({});
+  const [waQueue, setWaQueue] = useState<WhatsAppQueueItem[]>([]);
+  const [waModalOpen, setWaModalOpen] = useState(false);
+  const [sentTaskIds, setSentTaskIds] = useState<Set<string>>(() => new Set());
+
   const [activeView, setActiveView] = useState<ViewId>('dash');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('kjtheme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [notifsOpen, setNotifsOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('kjtheme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -153,32 +244,50 @@ function KejminOpsApp() {
 
   useEffect(() => {
     if (!toastMsg) return;
-    const t = window.setTimeout(() => setToastMsg(null), 2400);
+    const t = window.setTimeout(() => setToastMsg(null), 3400);
     return () => window.clearTimeout(t);
   }, [toastMsg]);
 
-  // Firebase Auth listener
+  // Firebase Auth listener (fast-path repeat loads without blocking on seed check)
   useEffect(() => {
+    const handleSeedFailure = async (e: unknown, user: User) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+        await signOut(auth).catch(() => {});
+        try {
+          localStorage.removeItem('kj');
+          localStorage.removeItem('kj_org_seeded_v1');
+        } catch {
+          // ignore
+        }
+        setActiveEmpId(null);
+        setFirebaseUser(null);
+      } else {
+        console.error('Seeding check failed:', e);
+        setFirebaseUser(user);
+      }
+    };
+
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (user) {
+        let alreadySeeded = false;
+        try {
+          alreadySeeded = localStorage.getItem('kj_org_seeded_v1') === '1';
+        } catch {
+          alreadySeeded = false;
+        }
+        if (alreadySeeded) {
+          // Unlock UI immediately from Firestore IndexedDB cache while verifying in background
+          setFirebaseUser(user);
+          setAuthReady(true);
+          void seedOrganizationDataIfNeeded(user).catch((e) => handleSeedFailure(e, user));
+          return;
+        }
         try {
           await seedOrganizationDataIfNeeded(user);
           setFirebaseUser(user);
         } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
-            await signOut(auth).catch(() => {});
-            try {
-              localStorage.removeItem('kj');
-            } catch {
-              // ignore
-            }
-            setActiveEmpId(null);
-            setFirebaseUser(null);
-          } else {
-            console.error('Seeding check failed:', e);
-            setFirebaseUser(user);
-          }
+          await handleSeedFailure(e, user);
         }
       } else {
         setFirebaseUser(null);
@@ -193,12 +302,13 @@ function KejminOpsApp() {
     firebaseUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
     firebaseUser.emailVerified;
 
-  // Attach Firestore real-time listeners once Firebase Auth is ready & signed in
+  // Tier 1: Core workspace subscriptions (immediate on sign-in)
   useEffect(() => {
     if (!authReady || !firebaseUser || authBusy) {
       if (!firebaseUser) {
         setDirectory([]);
         setRoles([]);
+        setPaths([]);
         setTasks([]);
         setScoreEvents([]);
         setAttendance([]);
@@ -213,30 +323,66 @@ function KejminOpsApp() {
       return;
     }
 
-    const unsub = subscribeOrgData(
-      {
-        onDirectory: setDirectory,
-        onRoles: setRoles,
-        onBranches: setBranchesDocs,
-        onLocations: setLocationsDocs,
-        onPaths: setPaths,
-        onTasks: setTasks,
-        onScoreEvents: setScoreEvents,
-        onAttendance: setAttendance,
-        onHolidays: setHolidays,
-        onSettings: (s) => {
-          if (s) setSettings(s);
-        },
-        onNotifications: setNotifications,
-        onSharedFolders: setSharedFolders,
-        onSharedFiles: setSharedFiles,
-        onCalendarTodos: setCalendarTodos,
-        onSupportTickets: setSupportTickets,
+    const unsub = subscribeCoreOrgData({
+      onDirectory: setDirectory,
+      onRoles: setRoles,
+      onBranches: setBranchesDocs,
+      onLocations: setLocationsDocs,
+      onTasks: setTasks,
+      onAttendance: setAttendance,
+      onSettings: (s) => {
+        if (s) setSettings(s);
       },
-      false
-    );
+      onNotifications: setNotifications,
+    });
     return () => unsub();
   }, [authReady, firebaseUser, authBusy]);
+
+  // Tier 2: Secondary collections (scoreEvents, holidays, supportTickets) — deferred slightly so first paint is instant
+  useEffect(() => {
+    if (!authReady || !firebaseUser || authBusy) return;
+    let unsub: (() => void) | null = null;
+    const immediate = activeView !== 'dash';
+    const attach = () => {
+      unsub = subscribeSecondaryOrgData({
+        onScoreEvents: setScoreEvents,
+        onHolidays: setHolidays,
+        onSupportTickets: setSupportTickets,
+      });
+    };
+    if (immediate) {
+      attach();
+      return () => {
+        unsub?.();
+      };
+    }
+    const timer = window.setTimeout(attach, 140);
+    return () => {
+      window.clearTimeout(timer);
+      unsub?.();
+    };
+  }, [authReady, firebaseUser, authBusy, activeView === 'dash']);
+
+  // Tier 3 (On-demand): Share Folder collections only subscribed while Share Folder is open
+  useEffect(() => {
+    if (!authReady || !firebaseUser || authBusy || activeView !== 'share') return;
+    return subscribeShareFolderData({
+      onSharedFolders: setSharedFolders,
+      onSharedFiles: setSharedFiles,
+    });
+  }, [authReady, firebaseUser, authBusy, activeView]);
+
+  // Tier 3 (On-demand): Workflow path templates only subscribed while Workflow Builder is open
+  useEffect(() => {
+    if (!authReady || !firebaseUser || authBusy || activeView !== 'flow') return;
+    return subscribeWorkflowPaths(setPaths);
+  }, [authReady, firebaseUser, authBusy, activeView]);
+
+  // Tier 3 (On-demand): Calendar sticky-note to-dos only subscribed while Attendance is open
+  useEffect(() => {
+    if (!authReady || !firebaseUser || authBusy || activeView !== 'att') return;
+    return subscribeCalendarTodos(setCalendarTodos);
+  }, [authReady, firebaseUser, authBusy, activeView]);
 
   // Active KEJMIN OPS employee profile (falls back to matching authUid if localStorage was cleared)
   const me = useMemo(() => {
@@ -270,36 +416,68 @@ function KejminOpsApp() {
       .catch(() => setMyPrivate(null));
   }, [firebaseUser, me]);
 
-  // Ensure Firebase Auth popup session before Firestore access
-  const ensureFirebaseAuth = async (): Promise<User | null> => {
-    if (auth.currentUser) {
-      await seedOrganizationDataIfNeeded(auth.currentUser);
-      return auth.currentUser;
+  // Live WhatsApp bridge status (built-in server bridge + Firebase RTDB sync), user phone map, and dispatch queue
+  useEffect(() => {
+    if (!authReady || !firebaseUser || authBusy) {
+      if (!firebaseUser) {
+        setWhatsappStatus({ status: 'disconnected', qr: null, phone: null });
+        setRtdbUsers({});
+        setWaQueue([]);
+        setSentTaskIds(new Set());
+      }
+      return;
     }
-    const result = await signInWithPopup(auth, googleProvider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (credential?.accessToken) {
-      setDriveAccessToken(credential.accessToken, result.user.email);
-      // If signed-in user is Developer and Company Drive was not explicitly disconnected, share session automatically
-      const accessToken = credential.accessToken;
-      const actorName = result.user.displayName || result.user.email || '';
-      fetchCompanyDriveStatus()
-        .then((status) => {
-          if (!status.permanent && !status.manuallyDisconnected) {
-            return connectCompanyDriveOnServer(accessToken, actorName).then(() => {
-              window.dispatchEvent(new Event('kejmin-drive-status-updated'));
-            });
-          }
-          return undefined;
-        })
-        .catch(() => {
-          // Non-developer users receive 403 here, which is expected and silently ignored
-        });
-    }
-    setFirebaseUser(result.user);
-    await seedOrganizationDataIfNeeded(result.user);
-    return result.user;
-  };
+    let active = true;
+    fetchServerWhatsAppStatus()
+      .then((serverState) => {
+        if (active) setWhatsappStatus(serverState);
+      })
+      .catch(() => {});
+
+    const unsubSys = subscribeWhatsAppSystem((rtdbState) => {
+      if (!active) return;
+      // Preserve live server QR / connected state if RTDB lags behind server bridge
+      setWhatsappStatus((prev) => {
+        if (rtdbState.status === 'connected' || rtdbState.qr) return rtdbState;
+        if (prev.status === 'connected' || prev.qr) return prev;
+        return rtdbState;
+      });
+    });
+    const unsubUsers = subscribeRtdbUsers(setRtdbUsers);
+    const unsubQueue = subscribeWhatsAppQueue(setWaQueue);
+    return () => {
+      active = false;
+      unsubSys();
+      unsubUsers();
+      unsubQueue();
+    };
+  }, [authReady, firebaseUser, authBusy]);
+
+  // One-way backfill of current user's normalized phone from Firestore to RTDB if RTDB lacks it
+  useEffect(() => {
+    if (!me || !myPrivate) return;
+    const raw = myPrivate.whatsappPhone || myPrivate.phone || '';
+    const normalized = normalizeIndianPhone(raw);
+    if (!isValidIndianWhatsAppPhone(normalized)) return;
+    const existing = rtdbUsers[me.docId];
+    const existingNorm = normalizeIndianPhone(existing?.whatsappPhone || existing?.phone);
+    if (existingNorm === normalized) return;
+    syncUserPhoneToRtdb({
+      userId: me.docId,
+      empId: me.empId,
+      name: me.name,
+      email: myPrivate.email,
+      department: me.branch,
+      role: me.role,
+      rawPhone: normalized,
+    }).catch(() => {});
+  }, [me, myPrivate, rtdbUsers]);
+
+  // Live user phone dictionary keyed by userId/docId, empId, authUid, email, and fullName
+  const userPhoneLookup = useMemo(
+    () => buildUserPhoneLookup(directory, rtdbUsers, myPrivate),
+    [directory, rtdbUsers, myPrivate]
+  );
 
   const handleSignIn = async (empId: string, password: string): Promise<string | null> => {
     const cleanId = empId.trim().toLowerCase();
@@ -366,7 +544,6 @@ function KejminOpsApp() {
         // ignore
       }
       setActiveEmpId(dir.empId);
-      setSignedOutBanner(false);
       setActiveView('dash');
       await logAuditEvent({
         actor: dir.name,
@@ -399,54 +576,7 @@ function KejminOpsApp() {
     }
   };
 
-  const handleGoogleQuickSignIn = async (): Promise<string | null> => {
-    setAuthBusy(true);
-    try {
-      const fbUser = await ensureFirebaseAuth();
-      if (!fbUser) return 'Firebase authentication was cancelled.';
-
-      let match = await findDirectoryByAuthUid(fbUser.uid);
-      if (!match && fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
-        const list = await getDirectoryList();
-        match =
-          list.find((d) => d.empId === 'developer' && d.active) ||
-          list.find((d) => isDeveloperRole(d.role) && d.active) ||
-          list.find((d) => d.active) ||
-          null;
-      }
-
-      if (!match) {
-        return 'No KEJMIN OPS profile linked to this Google account yet. Ask an administrator to create your account.';
-      }
-
-      try {
-        localStorage.setItem('kj', match.empId);
-      } catch {
-        // ignore
-      }
-      setActiveEmpId(match.empId);
-      setSignedOutBanner(false);
-      setActiveView('dash');
-      await logAuditEvent({
-        actor: match.name,
-        actorUserId: match.empId,
-        category: 'Sign-in',
-        action: 'signed in with Google',
-        target: match.empId,
-      });
-      return null;
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
-        return 'Google sign-in popup was closed before completing.';
-      }
-      return msg || 'Google sign-in failed.';
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
     if (me) {
       await logAuditEvent({
         actor: me.name,
@@ -462,10 +592,25 @@ function KejminOpsApp() {
       // ignore
     }
     setActiveEmpId(null);
-    setSignedOutBanner(true);
     clearDriveAccessToken();
     await signOut(auth).catch(() => {});
-  };
+  }, [me]);
+
+  // Always keep LoginView and pre-auth LoadingScreen in Light Mode; apply user's selected theme inside authenticated workspace
+  const effectiveTheme: 'light' | 'dark' =
+    authReady && firebaseUser && me ? theme : 'light';
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.theme = effectiveTheme;
+    root.classList.toggle('dark', effectiveTheme === 'dark');
+    const csMeta = document.querySelector('meta[name="color-scheme"]');
+    if (csMeta) csMeta.setAttribute('content', effectiveTheme);
+    const tcMeta = document.querySelector('meta[name="theme-color"]');
+    if (tcMeta) tcMeta.setAttribute('content', effectiveTheme === 'dark' ? '#000000' : '#1E3A8A');
+    const sbMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (sbMeta) sbMeta.setAttribute('content', effectiveTheme === 'dark' ? 'black-translucent' : 'default');
+  }, [effectiveTheme]);
 
   // Derived permissions & lists
   const branches = useMemo(
@@ -490,26 +635,65 @@ function KejminOpsApp() {
     [isDev, myRoleObj]
   );
 
-  // Dedicated auditLog subscription for Developers (bootstrapped or assigned)
+  const hasV2RolePerms = useMemo(
+    () => roles.some((r) => (r.permissions || []).some((p) => p >= 10)),
+    [roles]
+  );
+
+  // Dedicated auditLog subscription for Developers — attached only when viewing Log/Reports/Profile or performing one-time role migration
+  const needsAuditLog =
+    activeView === 'log' ||
+    activeView === 'rep' ||
+    activeView === 'prof' ||
+    (roles.length > 0 && !hasV2RolePerms);
   useEffect(() => {
-    if (!authReady || !firebaseUser || (!isBootstrapAdmin && !isDev)) {
-      setAuditLogs([]);
+    if (!authReady || !firebaseUser || (!isBootstrapAdmin && !isDev) || !needsAuditLog) {
+      if (!firebaseUser || (!isBootstrapAdmin && !isDev)) {
+        setAuditLogs([]);
+        setAuditLogsLoaded(false);
+      }
       return;
     }
-    const unsub = subscribeAuditLog(setAuditLogs);
+    const unsub = subscribeAuditLog((items) => {
+      setAuditLogs(items);
+      setAuditLogsLoaded(true);
+    });
     return () => unsub();
-  }, [authReady, firebaseUser, isBootstrapAdmin, isDev]);
+  }, [authReady, firebaseUser, isBootstrapAdmin, isDev, needsAuditLog]);
 
-  // Keep server login-slot version cache synced whenever an Admin/Developer signs in
+  // Keep server login-slot version cache synced whenever an Admin/Developer opens User Management or Profile
   useEffect(() => {
     if (!authReady || !firebaseUser || (!isBootstrapAdmin && !isAdmin)) {
       setBoundEmpIds(null);
       return;
     }
+    if (activeView !== 'usr' && activeView !== 'prof') return;
     syncAllAuthBindingSlots()
       .then(setBoundEmpIds)
       .catch(() => {});
-  }, [authReady, firebaseUser, isBootstrapAdmin, isAdmin]);
+  }, [authReady, firebaseUser, isBootstrapAdmin, isAdmin, activeView]);
+
+  // One-time auto-sync of new app option permissions onto existing built-in roles when Developer opens app
+  const roleSyncAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (
+      !authReady ||
+      !firebaseUser ||
+      !me ||
+      !isDev ||
+      !auditLogsLoaded ||
+      roles.length === 0 ||
+      hasV2RolePerms ||
+      roleSyncAttemptedRef.current
+    ) {
+      return;
+    }
+    if (auditLogs.some((l) => l.target === 'roles_v2_sync')) return;
+    roleSyncAttemptedRef.current = true;
+    syncBuiltInRoleAppPermissions({ actor: me, roles }).catch((err) => {
+      console.error('Role app permissions sync failed:', err);
+    });
+  }, [authReady, firebaseUser, me, isDev, auditLogsLoaded, roles, hasV2RolePerms, auditLogs]);
 
   const canCreateTasks = !!me && (isDev || myRolePermissions.includes(0));
   const canDesignPaths = !!me && (isDev || myRolePermissions.includes(1));
@@ -521,6 +705,119 @@ function KejminOpsApp() {
   const canCorrectAttendance = !!me && (isDev || myRolePermissions.includes(7));
   const canDeleteTasks = !!me && (isDev || myRolePermissions.includes(8));
   const canAccessShareFolder = !!me && (isDev || myRolePermissions.includes(9));
+  const canAccessTickets = !!me && (isDev || !hasV2RolePerms || myRolePermissions.includes(10));
+  const canAccessMailUpdate = !!me && (isDev || !hasV2RolePerms || myRolePermissions.includes(11));
+  const canViewReports = !!me && (isDev || !hasV2RolePerms || myRolePermissions.includes(12));
+  const canViewBlueprint = !!me && (isDev || !hasV2RolePerms || myRolePermissions.includes(13));
+  const canAccessWhatsApp = !!me && (isDev || myRolePermissions.includes(14));
+  const canViewRolesAccess = !!me && canViewRolesAccessRole(me.role);
+
+  useEffect(() => {
+    if (!canAccessWhatsApp && waModalOpen) {
+      setWaModalOpen(false);
+    }
+  }, [canAccessWhatsApp, waModalOpen]);
+
+  const handleOpenWhatsApp = useCallback(() => {
+    if (!canAccessWhatsApp) {
+      showToast('Your role does not have WhatsApp access');
+      return;
+    }
+    setWaModalOpen(true);
+  }, [canAccessWhatsApp, showToast]);
+
+  const handleSendWhatsAppReminder = useCallback(
+    async (task: TaskDoc) => {
+      if (!canAccessWhatsApp) {
+        showToast('Your role does not have WhatsApp access');
+        return;
+      }
+      if (whatsappStatus.status !== 'connected') {
+        showToast('Connect WhatsApp in Workflow Builder first');
+        return;
+      }
+      const assignee = task.path[task.stage] || '';
+      const resolved = resolveUserPhone(assignee, userPhoneLookup);
+      if (!resolved.isReady) {
+        showToast(`No valid mobile number for ${assignee || 'assignee'} — add it in User management`);
+        return;
+      }
+      try {
+        const res = await enqueueWhatsAppReminder({ task, resolved });
+        setSentTaskIds((prev) => {
+          const next = new Set(prev);
+          next.add(task.taskId);
+          return next;
+        });
+        showToast(
+          `WhatsApp reminder queued for ${res.employeeName} (${formatWhatsAppPhoneDisplay(res.phone)})`
+        );
+      } catch (err: unknown) {
+        showToast(
+          err instanceof Error ? err.message : 'Could not queue WhatsApp reminder'
+        );
+      }
+    },
+    [canAccessWhatsApp, whatsappStatus.status, userPhoneLookup, showToast]
+  );
+
+  const handleNotifyAllPending = useCallback(
+    async (pendingTasks: TaskDoc[]) => {
+      if (!canAccessWhatsApp) {
+        showToast('Your role does not have WhatsApp access');
+        return;
+      }
+      if (whatsappStatus.status !== 'connected') {
+        showToast('Connect WhatsApp in Workflow Builder first');
+        return;
+      }
+      let queued = 0;
+      let skipped = 0;
+      const newlySent: string[] = [];
+
+      for (const task of pendingTasks) {
+        const assignee = task.path[task.stage] || '';
+        const resolved = resolveUserPhone(assignee, userPhoneLookup);
+        if (!resolved.isReady) {
+          skipped++;
+          await enqueueMissingPhoneLog({ task, resolved }).catch(() => {});
+          continue;
+        }
+        try {
+          await enqueueWhatsAppReminder({ task, resolved });
+          queued++;
+          newlySent.push(task.taskId);
+        } catch {
+          skipped++;
+        }
+      }
+
+      if (newlySent.length > 0) {
+        setSentTaskIds((prev) => {
+          const next = new Set(prev);
+          newlySent.forEach((id) => next.add(id));
+          return next;
+        });
+      }
+
+      if (queued > 0 && skipped > 0) {
+        showToast(
+          `Queued ${queued} WhatsApp reminder${queued === 1 ? '' : 's'} · ${skipped} skipped (no phone number)`
+        );
+      } else if (queued > 0) {
+        showToast(
+          `Queued ${queued} WhatsApp reminder${queued === 1 ? '' : 's'} for pending tasks`
+        );
+      } else if (skipped > 0) {
+        showToast(
+          `${skipped} pending task${skipped === 1 ? '' : 's'} skipped — add mobile numbers in User management`
+        );
+      } else {
+        showToast('No pending tasks to notify');
+      }
+    },
+    [canAccessWhatsApp, whatsappStatus.status, userPhoneLookup, showToast]
+  );
 
   // If live role permissions are updated and revoke access to the active view, return to dashboard immediately
   useEffect(() => {
@@ -529,9 +826,19 @@ function KejminOpsApp() {
       setActiveView('dash');
     } else if (activeView === 'usr' && !canManageUsers) {
       setActiveView('dash');
+    } else if (activeView === 'roles' && !canViewRolesAccess) {
+      setActiveView('dash');
     } else if (activeView === 'flow' && !canCreateTasks && !canDesignPaths) {
       setActiveView('dash');
     } else if (activeView === 'share' && !canAccessShareFolder) {
+      setActiveView('dash');
+    } else if (activeView === 'tickets' && !canAccessTickets) {
+      setActiveView('dash');
+    } else if (activeView === 'mail' && !canAccessMailUpdate) {
+      setActiveView('dash');
+    } else if (activeView === 'rep' && !canViewReports) {
+      setActiveView('dash');
+    } else if (activeView === 'blue' && !canViewBlueprint) {
       setActiveView('dash');
     }
   }, [
@@ -540,9 +847,14 @@ function KejminOpsApp() {
     roles.length,
     activeView,
     canManageUsers,
+    canViewRolesAccess,
     canCreateTasks,
     canDesignPaths,
     canAccessShareFolder,
+    canAccessTickets,
+    canAccessMailUpdate,
+    canViewReports,
+    canViewBlueprint,
   ]);
 
   // Track calendar date rollover so daily tasks auto-open when a new day starts
@@ -640,12 +952,17 @@ function KejminOpsApp() {
       }));
   }, [auditLogs, scoreEvents]);
 
-  const handleNavigate = (v: ViewId) => {
+  const handleNavigate = useCallback((v: ViewId) => {
     if (v === 'log' && !isDev) {
       setActiveView('dash');
       return;
     }
     if (v === 'usr' && !canManageUsers) {
+      setActiveView('dash');
+      return;
+    }
+    if (v === 'roles' && !canViewRolesAccess) {
+      showToast('Your role does not have access to Roles & access');
       setActiveView('dash');
       return;
     }
@@ -659,16 +976,81 @@ function KejminOpsApp() {
       setActiveView('dash');
       return;
     }
+    if (v === 'tickets' && !canAccessTickets) {
+      showToast('Your role does not have access to Tickets');
+      setActiveView('dash');
+      return;
+    }
+    if (v === 'mail' && !canAccessMailUpdate) {
+      showToast('Your role does not have access to Mail update');
+      setActiveView('dash');
+      return;
+    }
+    if (v === 'rep' && !canViewReports) {
+      showToast('Your role does not have access to Reports');
+      setActiveView('dash');
+      return;
+    }
+    if (v === 'blue' && !canViewBlueprint) {
+      showToast('Your role does not have access to Blueprint');
+      setActiveView('dash');
+      return;
+    }
     setActiveView(v);
     try {
       window.scrollTo({ top: 0, behavior: 'auto' });
     } catch {
       // ignore scroll errors
     }
-  };
+  }, [
+    isDev,
+    canManageUsers,
+    canViewRolesAccess,
+    canCreateTasks,
+    canDesignPaths,
+    canAccessShareFolder,
+    canAccessTickets,
+    canAccessMailUpdate,
+    canViewReports,
+    canViewBlueprint,
+    showToast,
+  ]);
 
-  // Loading state while checking auth / syncing directory for remembered session
-  if (!authReady || (firebaseUser && activeEmpId && !me && directory.length === 0)) {
+  const handleToggleTheme = useCallback(() => {
+    setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  const handleCloseMobile = useCallback(() => {
+    setMobileOpen(false);
+  }, []);
+
+  const handleToggleMobile = useCallback(() => {
+    setMobileOpen((o) => !o);
+  }, []);
+
+  const handleOpenNotifications = useCallback(() => {
+    setNotifsOpen(true);
+  }, []);
+
+  const handleMarkRead = useCallback(async (id: string) => {
+    await markNotificationRead(id).catch(() => {});
+  }, []);
+
+  const handleMarkAllRead = useCallback(async (ids: string[]) => {
+    await markAllNotificationsRead(ids).catch(() => {});
+  }, []);
+
+  const unreadNotifsCount = useMemo(() => {
+    if (!me) return 0;
+    let count = 0;
+    for (let i = 0; i < notifications.length; i++) {
+      if (notifications[i].recipientName === me.name && !notifications[i].read) count++;
+    }
+    return count;
+  }, [notifications, me]);
+
+  // Loading state while checking auth / syncing directory for authenticated session (prevents Login flash)
+  if (!authReady || (firebaseUser && !me && directory.length === 0)) {
     return (
       <LoadingScreen
         message={!authReady ? 'Starting KEJMIN OPS...' : 'Loading your workspace...'}
@@ -679,10 +1061,8 @@ function KejminOpsApp() {
   if (!firebaseUser || !me) {
     return (
       <LoginView
-        signedOutMessage={signedOutBanner}
         busy={authBusy}
         onSignIn={handleSignIn}
-        onGoogleQuickSignIn={handleGoogleQuickSignIn}
       />
     );
   }
@@ -695,12 +1075,20 @@ function KejminOpsApp() {
         canCreateTasks={canCreateTasks}
         canDesignPaths={canDesignPaths}
         canAccessShareFolder={canAccessShareFolder}
+        canAccessTickets={canAccessTickets}
+        canAccessMailUpdate={canAccessMailUpdate}
+        canViewReports={canViewReports}
+        canViewRolesAccess={canViewRolesAccess}
+        canViewBlueprint={canViewBlueprint}
         activeView={activeView}
+        theme={theme}
+        onSetTheme={setTheme}
         waitingOnMeCount={waitingOnMeCount}
         openTicketsCount={openTicketsCount}
         mobileOpen={mobileOpen}
-        onCloseMobile={() => setMobileOpen(false)}
+        onCloseMobile={handleCloseMobile}
         onNavigate={handleNavigate}
+        onPreloadView={preloadViewChunk}
         onLogout={handleLogout}
       />
 
@@ -708,16 +1096,18 @@ function KejminOpsApp() {
         <Topbar
           me={me}
           activeView={activeView}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
           mobileOpen={mobileOpen}
           notifications={notifications}
-          onToggleMobile={() => setMobileOpen((o) => !o)}
+          tasks={tasks}
+          supportTickets={supportTickets}
+          notifsOpen={notifsOpen}
+          onSetNotifsOpen={setNotifsOpen}
+          onToggleMobile={handleToggleMobile}
           onNavigate={handleNavigate}
-          onMarkRead={async (id) => {
-            await markNotificationRead(id).catch(() => {});
-          }}
-          onMarkAllRead={async (ids) => {
-            await markAllNotificationsRead(ids).catch(() => {});
-          }}
+          onMarkRead={handleMarkRead}
+          onMarkAllRead={handleMarkAllRead}
         />
 
         {activeView === 'dash' && (
@@ -725,9 +1115,40 @@ function KejminOpsApp() {
             me={me}
             myTasks={myTasks}
             branches={branches}
+            locations={locations}
+            attendance={attendance}
+            canCreateTasks={canCreateTasks}
+            canDesignPaths={canDesignPaths}
+            canViewReports={canViewReports}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            unreadNotifsCount={unreadNotifsCount}
+            onOpenNotifications={handleOpenNotifications}
+            whatsappStatus={whatsappStatus}
+            userPhoneLookup={userPhoneLookup}
+            sentTaskIds={sentTaskIds}
+            onSendWhatsAppReminder={canAccessWhatsApp ? handleSendWhatsAppReminder : undefined}
             onNavigate={handleNavigate}
           />
         )}
+
+        <Suspense
+          fallback={
+            <div
+              className="sec"
+              style={{
+                minHeight: 240,
+                display: 'grid',
+                placeItems: 'center',
+                color: 'var(--mut)',
+                fontSize: 13.5,
+                fontWeight: 500,
+              }}
+            >
+              Loading workspace module…
+            </div>
+          }
+        >
 
         {activeView === 'tasks' && (
           <TasksView
@@ -736,13 +1157,41 @@ function KejminOpsApp() {
             canSeeAll={canSeeAll}
             canSendBack={canSendBack}
             canDeleteTasks={canDeleteTasks}
+            canExportReports={canExportReports}
+            canCorrectAttendance={canCorrectAttendance}
+            canAccessWhatsApp={canAccessWhatsApp}
             isAdmin={isAdmin}
             myTasks={myTasks}
             directory={directory}
             branches={branches}
             locations={locations}
             holidays={holidays}
+            attendance={attendance}
+            settings={settings}
+            whatsappStatus={whatsappStatus}
+            userPhoneLookup={userPhoneLookup}
+            waQueue={waQueue}
+            sentTaskIds={sentTaskIds}
+            onSendWhatsAppReminder={handleSendWhatsAppReminder}
+            onNotifyAllPending={handleNotifyAllPending}
             onNavigate={handleNavigate}
+            onToast={showToast}
+            onExportReport={(kind, meta) => {
+              logAuditEvent({
+                actor: me.name,
+                actorUserId: me.empId,
+                category: 'Export',
+                action:
+                  kind === 'attendance'
+                    ? `exported attendance Excel · ${meta}`
+                    : `exported task Excel report · ${meta}`,
+              }).catch(() => {});
+              showToast(
+                kind === 'attendance'
+                  ? 'Attendance Excel report downloaded'
+                  : 'Complete task Excel report downloaded'
+              );
+            }}
             onAdvance={async (task) => {
               const res = await advanceTaskStage({ task, actor: me, directory, holidays });
               showToast(
@@ -756,6 +1205,10 @@ function KejminOpsApp() {
               showToast('Task sent back to the previous level');
             }}
             onEditTask={async (params) => {
+              if (!canEditTaskRole(me.role)) {
+                showToast('Only Auditor, Company Owner, or Developer can edit tasks');
+                return;
+              }
               await updateTaskDetails({
                 ...params,
                 holidays,
@@ -821,6 +1274,10 @@ function KejminOpsApp() {
             paths={paths}
             canCreateTasks={canCreateTasks}
             canDesignPaths={canDesignPaths}
+            whatsappStatus={whatsappStatus}
+            onWhatsAppStateChange={setWhatsappStatus}
+            onOpenWhatsApp={canAccessWhatsApp ? handleOpenWhatsApp : undefined}
+            onToast={showToast}
             onCreateTask={async (params) => {
               if (!canCreateTasks) {
                 showToast('Your role does not have permission to create tasks');
@@ -846,10 +1303,16 @@ function KejminOpsApp() {
         )}
 
         {activeView === 'kpi' && (
-          <KpiView me={me} canSeeAll={canSeeAll} scoreEvents={scoreEvents} />
+          <KpiView
+            me={me}
+            canSeeAll={canSeeAll}
+            scoreEvents={scoreEvents}
+            directory={directory}
+            onToast={showToast}
+          />
         )}
 
-        {activeView === 'tickets' && (
+        {activeView === 'tickets' && canAccessTickets && (
           <TicketsView
             me={me}
             currentUid={firebaseUser.uid}
@@ -873,6 +1336,7 @@ function KejminOpsApp() {
             holidays={holidays}
             settings={settings}
             locations={locations}
+            onNavigate={setActiveView}
             onClockIn={async () => {
               const t = await clockInToday(me);
               showToast(`Clocked in at ${t}`);
@@ -924,7 +1388,7 @@ function KejminOpsApp() {
           />
         )}
 
-        {activeView === 'rep' && (
+        {activeView === 'rep' && canViewReports && (
           <ReportsView
             me={me}
             canSeeAll={canSeeAll}
@@ -938,6 +1402,7 @@ function KejminOpsApp() {
             holidays={holidays}
             settings={settings}
             auditLogs={auditLogs}
+            onNavigate={setActiveView}
             onExportCsv={(meta) => {
               logAuditEvent({
                 actor: me.name,
@@ -958,7 +1423,7 @@ function KejminOpsApp() {
           />
         )}
 
-        {activeView === 'roles' && (
+        {activeView === 'roles' && canViewRolesAccess && (
           <RolesView
             me={me}
             canManageRoles={canManageRoles}
@@ -995,6 +1460,7 @@ function KejminOpsApp() {
             locations={locations}
             tasks={tasks}
             boundEmpIds={boundEmpIds}
+            userPhoneLookup={userPhoneLookup}
             onCreateUser={async (params) => {
               await adminCreateUser({ ...params, actor: me });
               syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
@@ -1015,6 +1481,10 @@ function KejminOpsApp() {
               showToast('User deleted');
             }}
           />
+        )}
+
+        {activeView === 'mail' && canAccessMailUpdate && (
+          <MailUpdateView me={me} isAdmin={isAdmin} onToast={showToast} />
         )}
 
         {activeView === 'prof' && (
@@ -1053,6 +1523,7 @@ function KejminOpsApp() {
           <LogView
             me={me}
             auditLogs={auditLogs}
+            waQueue={waQueue}
             counts={{
               tasks: tasks.length,
               kpi: scoreEvents.length,
@@ -1072,8 +1543,17 @@ function KejminOpsApp() {
           />
         )}
 
-        {activeView === 'blue' && <BlueprintView />}
+        {activeView === 'blue' && canViewBlueprint && <BlueprintView />}
+        </Suspense>
       </main>
+
+      <WhatsAppModal
+        open={waModalOpen && canAccessWhatsApp}
+        state={whatsappStatus}
+        onStateChange={setWhatsappStatus}
+        onClose={() => setWaModalOpen(false)}
+        onToast={showToast}
+      />
 
       {toastMsg && <div className="toast">{toastMsg}</div>}
     </section>

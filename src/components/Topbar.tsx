@@ -1,12 +1,25 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { DirectoryEntry, NotificationDoc, ViewId } from '../types';
+import {
+  DirectoryEntry,
+  NotificationDoc,
+  Priority,
+  SupportTicketDoc,
+  TaskDoc,
+  ViewId,
+} from '../types';
 
 interface TopbarProps {
   me: DirectoryEntry;
   activeView: ViewId;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
   mobileOpen: boolean;
   notifications: NotificationDoc[];
+  tasks?: TaskDoc[];
+  supportTickets?: SupportTicketDoc[];
+  notifsOpen: boolean;
+  onSetNotifsOpen: (open: boolean) => void;
   onToggleMobile: () => void;
   onNavigate: (v: ViewId) => void;
   onMarkRead: (notifId: string) => Promise<void> | void;
@@ -24,6 +37,7 @@ const VIEW_TITLES: Record<ViewId, string> = {
   rep: 'Reports',
   roles: 'Roles & Access',
   usr: 'User Management',
+  mail: 'Mail Update',
   prof: 'My Profile',
   log: 'Activity Log',
   blue: 'Blueprint',
@@ -31,13 +45,40 @@ const VIEW_TITLES: Record<ViewId, string> = {
 
 type AlertTab = 'all' | 'unread' | 'read';
 
-const TYPE_META: Record<NotificationDoc['type'], { label: string; cls: string }> = {
-  assigned: { label: 'Assigned', cls: 't-assigned' },
-  sendback: { label: 'Sent back', cls: 't-sendback' },
-  reminder: { label: 'Reminder', cls: 't-reminder' },
-  overdue: { label: 'Overdue', cls: 't-overdue' },
-  escalation: { label: 'Escalation', cls: 't-escalation' },
+const PRIORITY_META: Record<Priority, { label: string; cls: string }> = {
+  High: { label: 'High', cls: 'p-high' },
+  Medium: { label: 'Medium', cls: 'p-medium' },
+  Low: { label: 'Low', cls: 'p-low' },
 };
+
+function resolveAlertPriority(
+  n: NotificationDoc,
+  taskPriorityMap: Map<string, Priority>,
+  ticketPriorityMap: Map<string, Priority>
+): Priority {
+  if (n.type === 'overdue' || n.type === 'escalation') return 'High';
+
+  if (n.taskId) {
+    const taskPri = taskPriorityMap.get(n.taskId);
+    if (taskPri) return taskPri;
+    const ticketPri = ticketPriorityMap.get(n.taskId);
+    if (ticketPri) return ticketPri;
+  }
+
+  const combined = `${n.title || ''} ${n.message || ''}`;
+  if (/\b(high|urgent|critical)\s*priority\b|\boverdue\b|\bescalat/i.test(combined)) {
+    return 'High';
+  }
+  if (/\bmedium\s*priority\b/i.test(combined)) {
+    return 'Medium';
+  }
+  if (/\blow\s*priority\b/i.test(combined)) {
+    return 'Low';
+  }
+
+  if (n.type === 'sendback' || n.type === 'reminder') return 'Medium';
+  return 'Low';
+}
 
 function formatAlertTime(ts?: NotificationDoc['createdAt']): string {
   if (!ts) return 'Just now';
@@ -59,27 +100,56 @@ function formatAlertTime(ts?: NotificationDoc['createdAt']): string {
   }
 }
 
-export const Topbar: React.FC<TopbarProps> = ({
+export const Topbar: React.FC<TopbarProps> = React.memo(({
   me,
   activeView,
+  theme,
+  onToggleTheme,
   mobileOpen,
   notifications,
+  tasks,
+  supportTickets,
+  notifsOpen,
+  onSetNotifsOpen,
   onToggleMobile,
   onNavigate,
   onMarkRead,
   onMarkAllRead,
 }) => {
-  const [showNotifs, setShowNotifs] = useState(false);
   const [activeTab, setActiveTab] = useState<AlertTab>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
+
+  const taskPriorityMap = useMemo(() => {
+    const map = new Map<string, Priority>();
+    if (tasks) {
+      for (const t of tasks) {
+        if (t.taskId && t.priority) map.set(t.taskId, t.priority);
+      }
+    }
+    return map;
+  }, [tasks]);
+
+  const ticketPriorityMap = useMemo(() => {
+    const map = new Map<string, Priority>();
+    if (supportTickets) {
+      for (const t of supportTickets) {
+        if (t.ticketId && t.pri) map.set(t.ticketId, t.pri);
+      }
+    }
+    return map;
+  }, [supportTickets]);
 
   const myNotifs = useMemo(
     () =>
       notifications
         .filter((n) => n.recipientName === me.name)
-        .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)),
-    [notifications, me.name]
+        .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
+        .map((n) => ({
+          ...n,
+          resolvedPriority: resolveAlertPriority(n, taskPriorityMap, ticketPriorityMap),
+        })),
+    [notifications, me.name, taskPriorityMap, ticketPriorityMap]
   );
 
   const unreadNotifs = useMemo(() => myNotifs.filter((n) => !n.read), [myNotifs]);
@@ -92,19 +162,27 @@ export const Topbar: React.FC<TopbarProps> = ({
     return myNotifs;
   }, [activeTab, myNotifs, unreadNotifs]);
 
+  // Default to unread tab only when transitioning from closed -> open
+  const prevNotifsOpenRef = useRef(false);
+  useEffect(() => {
+    if (notifsOpen && !prevNotifsOpenRef.current) {
+      setActiveTab(unreadCount > 0 ? 'unread' : 'all');
+    }
+    prevNotifsOpenRef.current = notifsOpen;
+  }, [notifsOpen, unreadCount]);
+
   // Close popup on Escape key
   useEffect(() => {
-    if (!showNotifs) return;
+    if (!notifsOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowNotifs(false);
+      if (e.key === 'Escape') onSetNotifsOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [showNotifs]);
+  }, [notifsOpen, onSetNotifsOpen]);
 
   const openAlerts = () => {
-    setActiveTab(unreadCount > 0 ? 'unread' : 'all');
-    setShowNotifs(true);
+    onSetNotifsOpen(true);
   };
 
   const handleMarkSingle = async (notifId: string) => {
@@ -130,7 +208,7 @@ export const Topbar: React.FC<TopbarProps> = ({
     if (!n.read) {
       await handleMarkSingle(n.notifId);
     }
-    setShowNotifs(false);
+    onSetNotifsOpen(false);
     onNavigate(n.taskId.startsWith('tkt_') ? 'tickets' : 'tasks');
   };
 
@@ -175,16 +253,34 @@ export const Topbar: React.FC<TopbarProps> = ({
         <div className="top-r" style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           <button
             type="button"
+            className={`th-btn${theme === 'dark' ? ' is-dark' : ''}`}
+            aria-label={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
+            title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? (
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
+              </svg>
+            )}
+          </button>
+          <button
+            type="button"
             className={`al-btn${unreadCount > 0 ? ' unread' : ''}`}
             aria-label={
               unreadCount > 0
-                ? `Alerts, ${unreadCount} unread notification${unreadCount === 1 ? '' : 's'}`
-                : 'Alerts, no unread notifications'
+                ? `Notifications, ${unreadCount} unread alert${unreadCount === 1 ? '' : 's'}`
+                : 'Notifications, no unread alerts'
             }
             title={
               unreadCount > 0
-                ? `${unreadCount} unread alert${unreadCount === 1 ? '' : 's'}`
-                : 'Alerts'
+                ? `${unreadCount} unread notification${unreadCount === 1 ? '' : 's'}`
+                : 'Notifications'
             }
             onClick={openAlerts}
           >
@@ -192,58 +288,53 @@ export const Topbar: React.FC<TopbarProps> = ({
               <path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
               <path d="M13.73 21a2 2 0 01-3.46 0" />
             </svg>
-            <span className="al-lbl">Alerts</span>
+            <span className="al-lbl">Notifications</span>
             {unreadCount > 0 && <span className="al-count">{countLabel}</span>}
           </button>
-
-          <span className="tag Low" id="loc">
-            {me.location}
-          </span>
-          <div
-            className={`av${me.photoUrl ? ' ph' : ''}`}
-            id="av"
-            style={{
-              cursor: 'pointer',
-              backgroundImage: me.photoUrl ? `url("${me.photoUrl}")` : undefined,
-            }}
-            onClick={() => onNavigate('prof')}
-          >
-            {me.name[0]}
-          </div>
         </div>
       </div>
 
-      {showNotifs &&
+      {notifsOpen &&
         createPortal(
           <div
-            className="ov"
+            className="ov al-ov"
             role="dialog"
             aria-modal="true"
             aria-labelledby="al-modal-title"
             onClick={(e) => {
-              if (e.target === e.currentTarget) setShowNotifs(false);
+              if (e.target === e.currentTarget) onSetNotifsOpen(false);
             }}
           >
-            <div className="md al-modal">
+            <div className="md al-modal al-futuristic">
               <div className="al-hd">
                 <div className="al-hd-copy">
                   <h3 className="al-title" id="al-modal-title">
-                    Alerts &amp; Notifications
+                    Notifications
                   </h3>
                   <div className="al-sub">
                     {unreadCount > 0
-                      ? `${unreadCount} unread · ${myNotifs.length} total`
+                      ? `${unreadCount} unread`
                       : myNotifs.length > 0
-                      ? `All caught up · ${myNotifs.length} total`
-                      : 'No alerts yet'}
+                      ? 'All caught up'
+                      : 'No notifications yet'}
                   </div>
                 </div>
                 <div className="al-hd-acts">
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      className="al-markall"
+                      disabled={markingAll}
+                      onClick={() => void handleMarkAll()}
+                    >
+                      {markingAll ? 'Marking...' : 'Mark all read'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="al-icon-close"
-                    aria-label="Close alerts"
-                    onClick={() => setShowNotifs(false)}
+                    aria-label="Close notifications"
+                    onClick={() => onSetNotifsOpen(false)}
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M18 6L6 18M6 6l12 12" />
@@ -253,7 +344,7 @@ export const Topbar: React.FC<TopbarProps> = ({
               </div>
 
               <div className="al-bar">
-                <div className="al-seg" role="tablist" aria-label="Filter alerts">
+                <div className="al-seg" role="tablist" aria-label="Filter notifications">
                   <button
                     type="button"
                     role="tab"
@@ -261,7 +352,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                     className={activeTab === 'all' ? 'on' : ''}
                     onClick={() => setActiveTab('all')}
                   >
-                    All ({myNotifs.length})
+                    All <span className="al-tab-num">{myNotifs.length}</span>
                   </button>
                   <button
                     type="button"
@@ -270,7 +361,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                     className={activeTab === 'unread' ? 'on' : ''}
                     onClick={() => setActiveTab('unread')}
                   >
-                    Unread ({unreadCount})
+                    Unread <span className="al-tab-num">{unreadCount}</span>
                   </button>
                   <button
                     type="button"
@@ -279,98 +370,86 @@ export const Topbar: React.FC<TopbarProps> = ({
                     className={activeTab === 'read' ? 'on' : ''}
                     onClick={() => setActiveTab('read')}
                   >
-                    Read ({readCount})
+                    Read <span className="al-tab-num">{readCount}</span>
                   </button>
                 </div>
-
-                {unreadCount > 0 && (
-                  <button
-                    type="button"
-                    className="al-markall"
-                    disabled={markingAll}
-                    onClick={() => void handleMarkAll()}
-                  >
-                    {markingAll ? 'Marking...' : 'Mark all read'}
-                  </button>
-                )}
               </div>
 
               <div className="al-body">
                 {filteredNotifs.length === 0 ? (
                   <div className="al-empty">
-                    <div className="al-empty-ic" aria-hidden="true">
-                      <svg viewBox="0 0 24 24">
-                        <path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-                        <path d="M13.73 21a2 2 0 01-3.46 0" />
-                      </svg>
-                    </div>
                     <div className="al-empty-t">
                       {activeTab === 'unread'
-                        ? 'No unread alerts'
+                        ? 'No unread notifications'
                         : activeTab === 'read'
-                        ? 'No read alerts yet'
+                        ? 'No read notifications'
                         : 'No notifications yet'}
                     </div>
                     <div className="al-empty-s">
                       {activeTab === 'unread'
-                        ? 'Everything is read and your Alerts button has returned to normal.'
-                        : 'Task assignments, send-backs, and due reminders will appear here.'}
+                        ? 'You are all caught up.'
+                        : 'Task assignments and reminders will appear here.'}
                     </div>
                   </div>
                 ) : (
-                  filteredNotifs.slice(0, 40).map((n) => {
-                    const meta = TYPE_META[n.type] || TYPE_META.assigned;
-                    const isBusy = busyId === n.notifId || markingAll;
-                    return (
-                      <div key={n.notifId} className={`al-row ${n.read ? 'read' : 'unread'}`}>
-                        <div className="al-row-main">
-                          <div className="al-row-top">
-                            <span className="al-row-title">{n.title}</span>
+                  <div className="al-cards">
+                    {filteredNotifs.slice(0, 40).map((n) => {
+                      const priMeta = PRIORITY_META[n.resolvedPriority];
+                      const isBusy = busyId === n.notifId || markingAll;
+                      return (
+                        <article
+                          key={n.notifId}
+                          className={`al-card ${priMeta.cls} ${n.read ? 'read' : 'unread'}`}
+                          data-priority={n.resolvedPriority.toLowerCase()}
+                        >
+                          <div className="al-card-main">
+                            <div className="al-card-meta">
+                              <span className={`al-pri-dot ${priMeta.cls}`} aria-hidden="true" />
+                              <span className={`al-pri-label ${priMeta.cls}`}>{priMeta.label}</span>
+                              <span className="al-meta-sep" aria-hidden="true">·</span>
+                              <time className="al-time">{formatAlertTime(n.createdAt)}</time>
+                            </div>
+                            <h4 className="al-row-title">{n.title}</h4>
+                            <p className="al-msg">{n.message}</p>
                           </div>
-                          <div className="al-meta">
-                            <span className={`al-type ${meta.cls}`}>{meta.label}</span>
-                            <span aria-hidden="true">&middot;</span>
-                            <span>{formatAlertTime(n.createdAt)}</span>
+
+                          <div className="al-row-acts">
+                            {n.taskId && (
+                              <button
+                                type="button"
+                                className="al-act-open"
+                                disabled={isBusy}
+                                onClick={() => void handleOpenTaskFromAlert(n)}
+                              >
+                                {n.taskId.startsWith('tkt_') ? 'Open ticket' : 'Open'}
+                              </button>
+                            )}
+                            {!n.read && (
+                              <button
+                                type="button"
+                                className="al-act"
+                                disabled={isBusy}
+                                onClick={() => void handleMarkSingle(n.notifId)}
+                              >
+                                {busyId === n.notifId ? 'Saving...' : 'Mark read'}
+                              </button>
+                            )}
                           </div>
-                          <div className="al-msg">{n.message}</div>
-                        </div>
-                        <div className="al-row-acts">
-                          {n.taskId && (
-                            <button
-                              type="button"
-                              className="al-act"
-                              disabled={isBusy}
-                              onClick={() => void handleOpenTaskFromAlert(n)}
-                            >
-                              {n.taskId.startsWith('tkt_') ? 'Open ticket' : 'Open task'}
-                            </button>
-                          )}
-                          {!n.read ? (
-                            <button
-                              type="button"
-                              className="al-act primary"
-                              disabled={isBusy}
-                              onClick={() => void handleMarkSingle(n.notifId)}
-                            >
-                              {busyId === n.notifId ? 'Saving...' : 'Mark read'}
-                            </button>
-                          ) : (
-                            <span className="al-read-lbl">Read</span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
+                        </article>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
 
               <div className="al-foot">
-                <span>Showing {Math.min(filteredNotifs.length, 40)} of {filteredNotifs.length}</span>
+                <span className="al-foot-count">
+                  {filteredNotifs.length} {filteredNotifs.length === 1 ? 'notification' : 'notifications'}
+                </span>
                 <button
                   type="button"
-                  className="btn g"
-                  style={{ padding: '7px 14px', fontSize: 12.5 }}
-                  onClick={() => setShowNotifs(false)}
+                  className="al-foot-close"
+                  onClick={() => onSetNotifsOpen(false)}
                 >
                   Close
                 </button>
@@ -381,4 +460,5 @@ export const Topbar: React.FC<TopbarProps> = ({
         )}
     </>
   );
-};
+});
+

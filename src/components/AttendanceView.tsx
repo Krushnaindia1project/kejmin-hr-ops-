@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import * as XLSX from 'xlsx';
+import type { WorkSheet } from 'xlsx';
 import {
   AttendanceRecord,
   AttendanceSettings,
@@ -10,6 +10,7 @@ import {
   Holiday,
   isDeveloperRole,
   TodoNoteColor,
+  ViewId,
 } from '../types';
 import {
   addDaysToDateStr,
@@ -20,6 +21,7 @@ import {
   calcWorkedHours,
   findHoliday,
   fmtHours,
+  initialsOf,
   isOnActiveBreak,
   isWorkingDay,
   localDateStr,
@@ -69,6 +71,7 @@ interface AttendanceViewProps {
   }) => Promise<void>;
   onDeleteCalendarTodo: (todoId: string) => Promise<void>;
   onExportAttendance?: (meta: string) => void;
+  onNavigate?: (view: ViewId) => void;
 }
 
 type AttTab = 'lk' | 'ak' | 'tm' | 'st';
@@ -79,6 +82,59 @@ const STICKY_COLORS: Array<{ id: TodoNoteColor; label: string }> = [
   { id: 'green', label: 'Mint note' },
   { id: 'pink', label: 'Rose note' },
 ];
+
+const SHORT_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+const formatReadableDate = (dateStr: string): string => {
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+};
+
+const addMinsToTime = (hhmm: string, deltaMins: number): string => {
+  const total = toMins(hhmm) + deltaMins;
+  const normalized = ((total % 1440) + 1440) % 1440;
+  return `${pad(Math.floor(normalized / 60))}:${pad(normalized % 60)}`;
+};
+
+const LiveSyncClock = React.memo(() => {
+  const [clockText, setClockText] = useState(() => new Date().toLocaleTimeString('en-IN'));
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClockText(new Date().toLocaleTimeString('en-IN'));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return <span>Live Sync: {clockText}</span>;
+});
+
+const TimeClockDigits = React.memo(() => {
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const tcHour12 = now.getHours() % 12 || 12;
+  const tcMinStr = pad(now.getMinutes());
+  const tcSecStr = pad(now.getSeconds());
+  const tcAp = now.getHours() >= 12 ? 'pm' : 'am';
+  return (
+    <div className="att-tc-time" id="clk">
+      <span>
+        {tcHour12}:{tcMinStr}:
+      </span>
+      <span key={tcSecStr} className="sec tick">
+        {tcSecStr}
+      </span>
+      <span className="ap">{tcAp}</span>
+    </div>
+  );
+});
 
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   me,
@@ -102,13 +158,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onUpdateCalendarTodo,
   onDeleteCalendarTodo,
   onExportAttendance,
+  onNavigate,
 }) => {
   const td = todayStr();
   const [tab, setTab] = useState<AttTab>('lk');
   const [month, setMonth] = useState(() => td.slice(0, 7));
   const [selectedEmpName, setSelectedEmpName] = useState(me.name);
   const [selectedDay, setSelectedDay] = useState(td);
-  const [clockText, setClockText] = useState(() => new Date().toLocaleTimeString('en-IN'));
+  const [nowDate, setNowDate] = useState<Date>(() => new Date());
+  const [ringMounted, setRingMounted] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Holiday form
@@ -139,11 +197,35 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [teamUserEmpId, setTeamUserEmpId] = useState<string>('ALL');
   const [teamViewMode, setTeamViewMode] = useState<'summary' | 'daily'>('summary');
 
+  // Team Today roster search/filter
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterLocFilter, setRosterLocFilter] = useState('All');
+  const [rosterStatusFilter, setRosterStatusFilter] = useState<'all' | 'working' | 'pending'>('all');
+
+  // Settings draft state (saves explicitly with Discard / Save Configuration)
+  const [draftWd, setDraftWd] = useState<number[]>(settings.wd);
+  const [draftSt, setDraftSt] = useState<string>(settings.st);
+  const [draftEn, setDraftEn] = useState<string>(settings.en);
+  const [draftGr, setDraftGr] = useState<number>(settings.gr);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsSavedFlag, setSettingsSavedFlag] = useState(false);
+
+  useEffect(() => {
+    setDraftWd(settings.wd);
+    setDraftSt(settings.st);
+    setDraftEn(settings.en);
+    setDraftGr(settings.gr);
+  }, [settings]);
+
   useEffect(() => {
     const id = window.setInterval(() => {
-      setClockText(new Date().toLocaleTimeString('en-IN'));
-    }, 1000);
-    return () => window.clearInterval(id);
+      setNowDate(new Date());
+    }, 30_000);
+    const sweep = window.setTimeout(() => setRingMounted(true), 100);
+    return () => {
+      window.clearInterval(id);
+      window.clearTimeout(sweep);
+    };
   }, []);
 
   const isDeveloper = isDeveloperRole(me.role);
@@ -299,35 +381,139 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
   };
 
-  const myTodayRec = (recordsByEmpAndDate[me.name] || {})[td];
+  const myRecordsMap = useMemo(() => recordsByEmpAndDate[me.name] || {}, [recordsByEmpAndDate, me.name]);
+  const myTodayRec = myRecordsMap[td];
   const onBreakNow = isOnActiveBreak(myTodayRec);
   const liveHours = calcLiveWorkedHours(myTodayRec);
   const shiftHours = Math.max(1, (toMins(settings.en) - toMins(settings.st)) / 60);
-  const ringDash = `${Math.min(1, liveHours / shiftHours) * 314} 314`;
+  const progressRatio = Math.min(1, liveHours / shiftHours);
+  const ringPct = Math.round(progressRatio * 100);
+  const remainingShiftHours = Math.max(0, shiftHours - liveHours);
 
-  const todayStatusLine = !myTodayRec
-    ? 'You have not clocked in today'
+  const nowMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const todayBreakMins = myTodayRec ? calcBreakMins(myTodayRec.breaks || [], myTodayRec.out ? undefined : nowMins) : 0;
+  const activeBreakCount = myTodayRec?.breaks?.length || 0;
+
+  const isPunctualToday = myTodayRec?.in ? toMins(myTodayRec.in) <= toMins(settings.st) + settings.gr : true;
+
+  const tcState: 'work' | 'break' | 'out' | 'idle' = !myTodayRec
+    ? 'idle'
     : myTodayRec.out
-    ? `In ${myTodayRec.in} · Out ${myTodayRec.out} · ${fmtHours(calcWorkedHours(myTodayRec))}`
+    ? 'out'
     : onBreakNow
-    ? `Clocked in at ${myTodayRec.in} · On break`
+    ? 'break'
+    : 'work';
+  const tcStatusLabel =
+    tcState === 'work'
+      ? 'Working'
+      : tcState === 'break'
+      ? 'On break'
+      : tcState === 'out'
+      ? 'Clocked out'
+      : 'Not clocked in';
+  const tcSinceText = !myTodayRec
+    ? 'Not clocked in yet'
+    : myTodayRec.out
+    ? `Clocked in at ${myTodayRec.in} · Out at ${myTodayRec.out}`
     : `Clocked in at ${myTodayRec.in}`;
+  const tcCircumference = 2 * Math.PI * 52;
+  const tcRatio = ringMounted ? progressRatio : 0;
+  const tcOffset = tcCircumference * (1 - tcRatio);
+  const tcKnobDeg = tcRatio * 360;
 
+  // Current week Mon -> Sat (or configured days) + 7-day S..S strip ending today
   const weekCircles = useMemo(() => {
-    const map = recordsByEmpAndDate[me.name] || {};
     return [6, 5, 4, 3, 2, 1, 0].map((k) => {
       const d = new Date();
       d.setDate(d.getDate() - k);
       const s = localDateStr(d);
-      const st = calcDayStatus(map[s], s, me.joinedAt, me.location, settings, holidays);
+      const rec = myRecordsMap[s];
+      const st = calcDayStatus(rec, s, me.joinedAt, me.location, settings, holidays);
+      const hrs = s === td ? calcLiveWorkedHours(rec) : calcWorkedHours(rec);
       return {
         date: s,
         status: st,
         cls: st.replace(/[ -]/g, ''),
         letter: DAY_NAMES[d.getDay()][0],
+        hoursLabel:
+          hrs > 0
+            ? `${round1(hrs)}h`
+            : st === 'Weekly off' || st === 'Holiday'
+            ? 'Off'
+            : '-',
       };
     });
-  }, [recordsByEmpAndDate, me, settings, holidays]);
+  }, [myRecordsMap, me, settings, holidays, td]);
+
+  // Mon-Fri/Sat current calendar week roster
+  const currentWeekRoster = useMemo(() => {
+    const todayDate = new Date(`${td}T00:00:00`);
+    const dow = todayDate.getDay(); // 0=Sun..6=Sat
+    const diffToMon = dow === 0 ? -6 : 1 - dow;
+    const monday = addDaysToDateStr(td, diffToMon);
+    const maxOffset = settings.wd.includes(6) ? 6 : 5; // show Mon-Sat if Sat is working, else Mon-Fri
+    const rows: Array<{
+      date: string;
+      dayNum: string;
+      dayShort: string;
+      rec?: AttendanceRecord;
+      status: string;
+      hours: number;
+      overtime: number;
+      working: boolean;
+      hol?: Holiday;
+    }> = [];
+    for (let i = 0; i < maxOffset; i++) {
+      const date = addDaysToDateStr(monday, i);
+      const dObj = new Date(`${date}T00:00:00`);
+      const rec = myRecordsMap[date];
+      const working = isWorkingDay(date, me.location, settings, holidays);
+      const hol = findHoliday(date, me.location, holidays);
+      const st = calcDayStatus(rec, date, me.joinedAt, me.location, settings, holidays);
+      const hours = date === td ? calcLiveWorkedHours(rec) : calcWorkedHours(rec);
+      const overtime = rec?.out && working ? Math.max(0, hours - shiftHours) : 0;
+      rows.push({
+        date,
+        dayNum: pad(dObj.getDate()),
+        dayShort: DAY_NAMES[dObj.getDay()].slice(0, 3).toUpperCase(),
+        rec,
+        status: st || (date > td ? 'Scheduled' : working ? 'Pending' : 'Off'),
+        hours,
+        overtime,
+        working,
+        hol,
+      });
+    }
+    return rows;
+  }, [td, myRecordsMap, me.location, me.joinedAt, settings, holidays, shiftHours]);
+
+  const weeklyStats = useMemo(() => {
+    let totalHours = 0;
+    let totalOt = 0;
+    let presentDays = 0;
+    let workingDays = 0;
+    currentWeekRoster.forEach((r) => {
+      if (r.working) workingDays++;
+      if (r.hours > 0) totalHours += r.hours;
+      if (r.overtime > 0) totalOt += r.overtime;
+      if (r.rec?.in) presentDays++;
+    });
+    const scheduledHours = workingDays * shiftHours;
+    const pct = scheduledHours > 0 ? Math.min(100, Math.round((totalHours / scheduledHours) * 100)) : 0;
+    return {
+      totalHours: round1(totalHours),
+      totalOt: round1(totalOt),
+      presentDays,
+      workingDays,
+      scheduledHours: round1(scheduledHours),
+      pct,
+    };
+  }, [currentWeekRoster, shiftHours]);
+
+  const myCurrentMonthStats = useMemo(() => {
+    const curMo = td.slice(0, 7);
+    return calcAttendanceStats(myRecordsMap, me.joinedAt, me.location, `${curMo}-01`, td, settings, holidays);
+  }, [myRecordsMap, me.joinedAt, me.location, td, settings, holidays]);
 
   const shiftMonth = (delta: number) => {
     const [y, m] = month.split('-').map(Number);
@@ -407,6 +593,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     [holidays]
   );
 
+  const nextUpcomingHoliday = useMemo(
+    () => sortedHolidays.find((h) => h.date >= td) || null,
+    [sortedHolidays, td]
+  );
+
   const openCorrectionModal = () => {
     if (!canCorrectAttendance) return;
     setCorrIn(activeDayRec?.in || settings.st);
@@ -442,6 +633,54 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     () => [...directory].sort((a, b) => a.name.localeCompare(b.name)),
     [directory]
   );
+
+  // Live Today snapshot metrics for Team tab
+  const todayRosterSummary = useMemo(() => {
+    let working = 0;
+    let notClocked = 0;
+    let onBreakOrOff = 0;
+    sortedDirectory.forEach((emp) => {
+      const rec = (recordsByEmpAndDate[emp.name] || {})[td];
+      const st = calcDayStatus(rec, td, emp.joinedAt, emp.location, settings, holidays);
+      if (st === 'Working' || st === 'Present' || st === 'Late' || st === 'Half day') {
+        working++;
+      } else if (st === 'Not clocked in') {
+        notClocked++;
+      } else {
+        onBreakOrOff++;
+      }
+    });
+    const total = sortedDirectory.length;
+    return {
+      total,
+      working,
+      notClocked,
+      onBreakOrOff,
+      pendingPct: total ? Math.round((notClocked / total) * 100) : 0,
+      offPct: total ? Math.round((onBreakOrOff / total) * 100) : 0,
+    };
+  }, [sortedDirectory, recordsByEmpAndDate, td, settings, holidays]);
+
+  const filteredTodayRoster = useMemo(() => {
+    const q = rosterSearch.trim().toLowerCase();
+    return sortedDirectory.filter((emp) => {
+      if (rosterLocFilter !== 'All' && emp.location !== rosterLocFilter) return false;
+      const rec = (recordsByEmpAndDate[emp.name] || {})[td];
+      const st = calcDayStatus(rec, td, emp.joinedAt, emp.location, settings, holidays);
+      const isWorkingGroup = st === 'Working' || st === 'On break' || st === 'Present' || st === 'Late' || st === 'Half day';
+      if (rosterStatusFilter === 'working' && !isWorkingGroup) return false;
+      if (rosterStatusFilter === 'pending' && st !== 'Not clocked in') return false;
+      if (
+        q &&
+        !emp.name.toLowerCase().includes(q) &&
+        !emp.role.toLowerCase().includes(q) &&
+        !emp.empId.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [sortedDirectory, rosterSearch, rosterLocFilter, rosterStatusFilter, recordsByEmpAndDate, td, settings, holidays]);
 
   const teamDateList = useMemo(() => {
     if (!teamFrom || !teamTo || teamFrom > teamTo) {
@@ -600,8 +839,64 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     shiftHours,
   ]);
 
-  const handleExportTeamExcel = () => {
+  const handleExportSingleMonthTimesheet = async (emp: DirectoryEntry, targetMonth: string) => {
+    const XLSX = await import('xlsx');
+    const [y, m] = targetMonth.split('-').map(Number);
+    const numDays = new Date(y, m, 0).getDate();
+    const empMap = recordsByEmpAndDate[emp.name] || {};
+    const rows: Array<Array<string | number>> = [];
+
+    for (let q = 1; q <= numDays; q++) {
+      const date = `${targetMonth}-${pad(q)}`;
+      const dayName = DAY_NAMES[new Date(`${date}T00:00:00`).getDay()] || '';
+      const rec = empMap[date];
+      const st = calcDayStatus(rec, date, emp.joinedAt, emp.location, settings, holidays) || '-';
+      const brkMins = rec ? calcBreakMins(rec.breaks || []) : 0;
+      const hrs = rec?.out ? round1(calcWorkedHours(rec)) : 0;
+      const working = isWorkingDay(date, emp.location, settings, holidays);
+      const ot = rec?.out ? round1(working ? Math.max(0, hrs - shiftHours) : hrs) : 0;
+      rows.push([
+        date,
+        dayName,
+        st,
+        rec?.in || '-',
+        rec?.out || '-',
+        brkMins,
+        hrs,
+        ot,
+        rec?.note || '-',
+      ]);
+    }
+
+    const wb = XLSX.utils.book_new();
+    const aoa: Array<Array<string | number>> = [
+      [`KEJMIN OPS — MONTHLY TIMESHEET (${targetMonth})`],
+      [`Employee: ${emp.name} (${emp.empId}) | Role: ${emp.role} | Location: ${emp.location}`],
+      [],
+      ['Date', 'Day', 'Status', 'In', 'Out', 'Breaks (mins)', 'Worked Hours', 'Overtime Hours', 'Note'],
+      ...rows,
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [
+      { wch: 13 },
+      { wch: 11 },
+      { wch: 15 },
+      { wch: 9 },
+      { wch: 9 },
+      { wch: 14 },
+      { wch: 13 },
+      { wch: 15 },
+      { wch: 28 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'Timesheet');
+    const slug = emp.name.replace(/[^a-zA-Z0-9_-]+/g, '_') || emp.empId;
+    XLSX.writeFile(wb, `KEJMIN_Timesheet_${slug}_${targetMonth}.xlsx`);
+    onExportAttendance?.(`${emp.name} (${targetMonth})`);
+  };
+
+  const handleExportTeamExcel = async () => {
     if (!teamDateList.dates.length || teamFrom > teamTo) return;
+    const XLSX = await import('xlsx');
 
     const selectedEmp =
       teamUserEmpId === 'ALL'
@@ -613,7 +908,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
     const wb = XLSX.utils.book_new();
 
-    const autoSizeSheet = (ws: XLSX.WorkSheet, aoa: Array<Array<string | number>>) => {
+    const autoSizeSheet = (ws: WorkSheet, aoa: Array<Array<string | number>>) => {
       const colWidths: number[] = [];
       aoa.forEach((row, rIdx) => {
         if (rIdx <= 1) return;
@@ -786,125 +1081,382 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onExportAttendance?.(`${empFilterLabel} (${teamFrom} to ${teamTo})`);
   };
 
-  const toggleWorkDay = async (dayIdx: number, checked: boolean) => {
-    const wd = checked
-      ? Array.from(new Set([...settings.wd, dayIdx])).sort((a, b) => a - b)
-      : settings.wd.filter((x) => x !== dayIdx);
-    await onSaveSettings({
-      settingId: 'attendance',
-      wd,
-      st: settings.st,
-      en: settings.en,
-      gr: settings.gr,
-      orgId: 'kejmin',
-    });
+  const toggleDraftWorkDay = (dayIdx: number) => {
+    setSettingsSavedFlag(false);
+    setDraftWd((prev) =>
+      prev.includes(dayIdx) ? prev.filter((x) => x !== dayIdx) : [...prev, dayIdx].sort((a, b) => a - b)
+    );
   };
 
-  return (
-    <div className="view on" id="v-att">
-      <div className="tabs" id="atabs">
-        <span className={tab === 'lk' ? 'on' : ''} onClick={() => setTab('lk')}>
-          Today
-        </span>
-        <span className={tab === 'ak' ? 'on' : ''} onClick={() => setTab('ak')}>
-          My month
-        </span>
+  const settingsDirty =
+    JSON.stringify([...draftWd].sort()) !== JSON.stringify([...settings.wd].sort()) ||
+    draftSt !== settings.st ||
+    draftEn !== settings.en ||
+    draftGr !== settings.gr;
+
+  const draftShiftHours = Math.max(1, (toMins(draftEn) - toMins(draftSt)) / 60);
+
+  const handleSaveSettingsConfig = async () => {
+    setSavingSettings(true);
+    try {
+      await onSaveSettings({
+        settingId: 'attendance',
+        wd: draftWd,
+        st: draftSt || settings.st,
+        en: draftEn || settings.en,
+        gr: Math.max(0, Math.min(240, Number(draftGr) || 0)),
+        orgId: 'kejmin',
+      });
+      setSettingsSavedFlag(true);
+      window.setTimeout(() => setSettingsSavedFlag(false), 2500);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleDiscardSettings = () => {
+    setDraftWd(settings.wd);
+    setDraftSt(settings.st);
+    setDraftEn(settings.en);
+    setDraftGr(settings.gr);
+    setSettingsSavedFlag(false);
+  };
+
+  const renderSubNav = (rightSlot?: React.ReactNode) => (
+    <div className="att-subnav" id="atabs">
+      <div className="att-subnav-pills">
+        <button
+          type="button"
+          className={`att-stab${tab === 'lk' ? ' on' : ''}`}
+          onClick={() => setTab('lk')}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+          <span>Today</span>
+          {tab === 'lk' && <i className="att-stab-dot" />}
+        </button>
+
+        <button
+          type="button"
+          className={`att-stab${tab === 'ak' ? ' on' : ''}`}
+          onClick={() => setTab('ak')}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="17" rx="2" />
+            <path d="M8 2v4M16 2v4M3 10h18" />
+          </svg>
+          <span>My month</span>
+          {tab === 'ak' && <i className="att-stab-dot" />}
+        </button>
+
         {canBrowseEmployees && (
-          <span className={tab === 'tm' ? 'on' : ''} onClick={() => setTab('tm')}>
-            Team
-          </span>
+          <button
+            type="button"
+            className={`att-stab${tab === 'tm' ? ' on' : ''}`}
+            onClick={() => setTab('tm')}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+            <span>Team</span>
+            {tab === 'tm' && <i className="att-stab-dot" />}
+          </button>
         )}
+
         {isAdmin && (
-          <span className={tab === 'st' ? 'on' : ''} onClick={() => setTab('st')}>
-            Settings
-          </span>
+          <button
+            type="button"
+            className={`att-stab${tab === 'st' ? ' on' : ''}`}
+            onClick={() => setTab('st')}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1.02 1.44 1.13H21a2 2 0 0 1 0 4h-.09c-.65.11-1.18.53-1.51 1.13Z" />
+            </svg>
+            <span>Settings</span>
+            {tab === 'st' && <i className="att-stab-dot" />}
+          </button>
         )}
       </div>
 
-      {/* Today Tab */}
-      {tab === 'lk' && (
-        <div className="glass sec" id="ck" style={{ marginTop: 0 }}>
-          <h3>Time clock</h3>
-          <div className="att-clock-wrap">
-            <svg viewBox="0 0 120 120" width="130">
-              <circle
-                cx="60"
-                cy="60"
-                r="50"
-                fill="none"
-                stroke="rgba(120,140,170,.2)"
-                strokeWidth="9"
-              />
-              <circle
-                id="rgc"
-                cx="60"
-                cy="60"
-                r="50"
-                fill="none"
-                stroke="#1d4f9f"
-                strokeWidth="9"
-                strokeLinecap="round"
-                strokeDasharray={ringDash}
-                transform="rotate(-90 60 60)"
-                style={{ transition: 'stroke-dasharray 1s ease' }}
-              />
-              <text id="rgt" x="60" y="58" textAnchor="middle" style={{ fontSize: 15 }}>
-                {fmtHours(liveHours)}
-              </text>
-              <text x="60" y="76" textAnchor="middle" style={{ fontSize: 9, fontWeight: 400 }}>
-                worked today
-              </text>
-            </svg>
+      <div className="att-subnav-r">
+        {rightSlot || (
+          <div className="att-sync-pill">
+            <span className="att-live-dot" aria-hidden="true" />
+            <LiveSyncClock />
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
-            <div className="att-clock-info">
-              <div className="big" id="clk" style={{ fontSize: 34 }}>
-                {clockText}
+  // Build real timeline entries for Today tab
+  const todayTimelineEntries = useMemo(() => {
+    if (!myTodayRec || !myTodayRec.in) return [];
+    const entries: Array<{
+      id: string;
+      title: string;
+      time: string;
+      subtitle: string;
+      badge?: string;
+      tone: 'primary' | 'amber' | 'slate' | 'active';
+    }> = [];
+
+    entries.push({
+      id: 'punch-in',
+      title: 'Shift Clock In',
+      time: myTodayRec.in,
+      subtitle: `${myTodayRec.location || me.location} · Verified attendance check-in`,
+      badge: isPunctualToday ? 'On-Time Punch' : 'Late Check-In',
+      tone: 'primary',
+    });
+
+    (myTodayRec.breaks || []).forEach((b, idx) => {
+      const [start, end] = b.split('-');
+      if (start) {
+        entries.push({
+          id: `brk-start-${idx}`,
+          title: `Break #${idx + 1} · Start`,
+          time: start,
+          subtitle: end
+            ? `Break logged (${calcBreakMins([b])} mins duration)`
+            : 'Active break in progress',
+          tone: 'amber',
+        });
+      }
+      if (end) {
+        entries.push({
+          id: `brk-end-${idx}`,
+          title: `Break #${idx + 1} · End`,
+          time: end,
+          subtitle: `${myTodayRec.location || me.location} · Resumed active shift`,
+          tone: 'slate',
+        });
+      }
+    });
+
+    if (myTodayRec.out) {
+      entries.push({
+        id: 'punch-out',
+        title: 'Shift Clock Out',
+        time: myTodayRec.out,
+        subtitle: `Total worked: ${fmtHours(calcWorkedHours(myTodayRec))}`,
+        badge: 'Completed',
+        tone: 'slate',
+      });
+    } else {
+      entries.push({
+        id: 'active-now',
+        title: onBreakNow ? 'Currently On Break' : 'Active Operational Session',
+        time: nowTimeStr(),
+        subtitle: onBreakNow
+          ? 'Break timer active — end break to resume shift hours'
+          : `Elapsed today: ${fmtHours(liveHours)} · Shift target: ${fmtHours(shiftHours)}`,
+        badge: 'Current',
+        tone: 'active',
+      });
+    }
+
+    return entries;
+  }, [myTodayRec, me.location, isPunctualToday, onBreakNow, liveHours, shiftHours]);
+
+  return (
+    <div className="view on" id="v-att">
+      {/* ================= TODAY TAB ================= */}
+      {tab === 'lk' && (
+        <div className="att-page">
+          <div className="att-head">
+            <div>
+              <div className="att-title-row">
+                <h1>Attendance &amp; Time Tracking</h1>
+                <span className={`att-live-pill${myTodayRec && !myTodayRec.out ? (onBreakNow ? ' brk' : ' on') : ''}`}>
+                  <i className="att-live-dot" aria-hidden="true" />
+                  {myTodayRec && !myTodayRec.out
+                    ? onBreakNow
+                      ? `ON BREAK · ${me.location.toUpperCase()}`
+                      : `LIVE SHIFT ACTIVE · ${me.location.toUpperCase()}`
+                    : myTodayRec?.out
+                    ? `SHIFT COMPLETED · ${me.location.toUpperCase()}`
+                    : `SHIFT STANDBY · ${me.location.toUpperCase()}`}
+                </span>
               </div>
-              <div className="sub" id="cs">
-                {todayStatusLine}
+              <p className="sub">
+                Real-time shift logs, break allocations, and weekly scheduled hours for KEJMIN OPS.
+              </p>
+            </div>
+
+            <div className="att-head-acts">
+              <div className="att-date-nav">
+                <button
+                  type="button"
+                  aria-label="Inspect yesterday in My Month"
+                  onClick={() => {
+                    const prev = addDaysToDateStr(td, -1);
+                    setMonth(prev.slice(0, 7));
+                    setSelectedDay(prev);
+                    setTab('ak');
+                  }}
+                >
+                  ‹
+                </button>
+                <span className="att-date-lbl">Today ({formatReadableDate(td)})</span>
+                <button
+                  type="button"
+                  aria-label="Inspect full calendar in My Month"
+                  onClick={() => {
+                    setMonth(td.slice(0, 7));
+                    setSelectedDay(td);
+                    setTab('ak');
+                  }}
+                >
+                  ›
+                </button>
               </div>
-              {myTodayRec && (myTodayRec.breaks || []).length > 0 && (
-                <div className="sub" style={{ marginTop: 2 }}>
-                  Breaks: {(myTodayRec.breaks || []).join(', ')}
-                </div>
+
+              {canCorrectAttendance && (
+                <button
+                  type="button"
+                  className="btn g"
+                  onClick={() => {
+                    setMonth(td.slice(0, 7));
+                    setSelectedDay(td);
+                    setTab('ak');
+                    openCorrectionModal();
+                  }}
+                >
+                  Regularize Shift
+                </button>
               )}
-              <div className="wk" id="wk">
-                {weekCircles.map((wc, idx) => (
-                  <span
-                    key={wc.date}
-                    className={`wc s-${wc.cls}`}
-                    title={`${wc.date}: ${wc.status}`}
-                    style={{ animationDelay: `${idx * 60}ms` }}
-                  >
-                    {wc.letter}
-                  </span>
-                ))}
+
+              <button
+                type="button"
+                className="btn"
+                onClick={() => handleExportSingleMonthTimesheet(me, td.slice(0, 7))}
+              >
+                Download Timesheet
+              </button>
+            </div>
+          </div>
+
+          {renderSubNav()}
+
+          {/* Time Clock Section (Reference: Time_clock___redesign_20fbde3a.html) */}
+          <section className="att-tc-card" id="ck" data-s={tcState}>
+            <div className="att-tc-ring" aria-label="Time worked today">
+              <svg viewBox="0 0 120 120">
+                <defs>
+                  <linearGradient id="att-tc-g" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0" stopColor="var(--tc-a)" />
+                    <stop offset="1" stopColor="var(--tc-b)" />
+                  </linearGradient>
+                </defs>
+                <circle className="track" cx="60" cy="60" r="52" fill="none" strokeWidth="9" />
+                <circle
+                  className="bar glow"
+                  cx="60"
+                  cy="60"
+                  r="52"
+                  fill="none"
+                  strokeWidth="9"
+                  strokeDasharray={tcCircumference}
+                  strokeDashoffset={tcOffset}
+                />
+                <circle
+                  id="rgc"
+                  className="bar"
+                  cx="60"
+                  cy="60"
+                  r="52"
+                  fill="none"
+                  strokeWidth="9"
+                  strokeDasharray={tcCircumference}
+                  strokeDashoffset={tcOffset}
+                />
+                <g
+                  style={{
+                    transform: `rotate(${tcKnobDeg}deg)`,
+                    transformOrigin: '60px 60px',
+                    transition: 'transform .9s cubic-bezier(.22,1,.36,1)',
+                  }}
+                >
+                  <circle className="dot" cx="112" cy="60" r="5.5" />
+                </g>
+              </svg>
+              <div className="att-tc-ctr">
+                <b id="rgt">{fmtHours(liveHours)}</b>
+                <span>worked today</span>
+                <small>
+                  {myTodayRec?.out
+                    ? 'Shift completed'
+                    : remainingShiftHours > 0
+                    ? `${fmtHours(remainingShiftHours)} to go`
+                    : 'Goal reached'}
+                </small>
               </div>
             </div>
 
-            <div className="att-clock-acts">
-              <button
-                className="btn"
-                id="ci"
-                type="button"
-                disabled={busy || !!myTodayRec}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await onClockIn();
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                Clock in
-              </button>
-              {myTodayRec && !myTodayRec.out && (
+            <div>
+              <div className="att-tc-top">
+                <span className="att-tc-pill">
+                  <i aria-hidden="true" />
+                  <em style={{ fontStyle: 'normal' }}>{tcStatusLabel}</em>
+                </span>
+                <span className="att-tc-since" id="cs">
+                  {tcSinceText}
+                </span>
+              </div>
+
+              <TimeClockDigits />
+
+              <div className="att-tc-days" id="wk">
+                {weekCircles.map((wc, idx) => {
+                  const isTodayPill = wc.date === td;
+                  const isWorkedDone = !isTodayPill && idx < weekCircles.length - 1 && wc.hoursLabel !== '-';
+                  return (
+                    <button
+                      key={wc.date}
+                      type="button"
+                      className={`${isTodayPill ? 'on' : isWorkedDone ? 'done' : ''}`}
+                      title={`${wc.date}: ${wc.status} (${wc.hoursLabel})`}
+                      onClick={() => {
+                        setMonth(wc.date.slice(0, 7));
+                        setSelectedDay(wc.date);
+                        setTab('ak');
+                      }}
+                    >
+                      {wc.letter}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="att-tc-actions">
                 <button
-                  className="btn g"
                   type="button"
-                  disabled={busy}
+                  className="att-tc-btn primary"
+                  id="ci"
+                  disabled={busy || !!myTodayRec}
                   onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onClockIn();
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Clock in
+                </button>
+                <button
+                  type="button"
+                  className="att-tc-btn"
+                  disabled={busy || !myTodayRec || !!myTodayRec.out}
+                  onClick={async () => {
+                    if (!myTodayRec) return;
                     setBusy(true);
                     try {
                       await onToggleBreak(myTodayRec);
@@ -915,77 +1467,283 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 >
                   {onBreakNow ? 'End break' : 'Start break'}
                 </button>
+                <button
+                  type="button"
+                  className="att-tc-btn danger"
+                  id="co"
+                  disabled={busy || !myTodayRec || !!myTodayRec.out}
+                  onClick={async () => {
+                    if (!myTodayRec) return;
+                    setBusy(true);
+                    try {
+                      await onClockOut(myTodayRec, fmtHours(liveHours));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Clock out
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 4 KPI Strip */}
+          <div className="att-kpis">
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>TODAY&apos;S ACTIVE TIME</span>
+                <span className="att-kpi-ic blue">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 7v5l3 2" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">{fmtHours(liveHours)}</div>
+              <div className="att-kpi-sub">
+                <span>Target: {fmtHours(shiftHours)}</span>
+                <b>{ringPct}% Pace</b>
+              </div>
+              <div className="att-kpi-bar">
+                <i style={{ width: `${Math.min(100, ringPct)}%` }} />
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>BREAK DURATION USED</span>
+                <span className="att-kpi-ic slate">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M18 8h1a4 4 0 0 1 0 8h-1M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8Z" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">{todayBreakMins} mins</div>
+              <div className="att-kpi-sub">
+                <span>Breaks logged today: {activeBreakCount}</span>
+                <b>{onBreakNow ? 'On break now' : 'Standard log'}</b>
+              </div>
+              <div className="att-kpi-bar">
+                <i style={{ width: `${Math.min(100, Math.round((todayBreakMins / 60) * 100))}%` }} />
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>WEEKLY VELOCITY</span>
+                <span className="att-kpi-ic blue">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 17l6-6 4 4 8-8M14 7h7v7" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">{fmtHours(weeklyStats.totalHours)}</div>
+              <div className="att-kpi-sub">
+                <span className="blue">
+                  {weeklyStats.totalOt > 0 ? `+${weeklyStats.totalOt}h overtime` : 'On shift pace'}
+                </span>
+                <b>
+                  {weeklyStats.presentDays} of {weeklyStats.workingDays} days
+                </b>
+              </div>
+              <div className="att-kpi-bar">
+                <i style={{ width: `${weeklyStats.pct}%` }} />
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>MONTH ATTENDANCE RATE</span>
+                <span className="att-kpi-ic teal">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">{myCurrentMonthStats.pct}%</div>
+              <div className="att-kpi-sub">
+                <span className="blue">{myCurrentMonthStats.p} present</span>
+                <b>{myCurrentMonthStats.l} late marks</b>
+              </div>
+              <div className="att-kpi-bar">
+                <i style={{ width: `${myCurrentMonthStats.pct}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {/* 2-Col Bottom: Timeline + Weekly Roster */}
+          <div className="att-today-split">
+            <div className="att-panel-card">
+              <div className="att-panel-hd">
+                <div>
+                  <h3>Today&apos;s Timeline &amp; Punch Activity</h3>
+                  <div className="sub">Chronological attendance audit trace for {td}</div>
+                </div>
+                <button
+                  type="button"
+                  className="att-icon-btn"
+                  title="Jump to full audit log"
+                  onClick={() => {
+                    setMonth(td.slice(0, 7));
+                    setSelectedDay(td);
+                    setTab('ak');
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
+                  </svg>
+                </button>
+              </div>
+
+              {todayTimelineEntries.length === 0 ? (
+                <div className="att-tl-empty">
+                  <b>No clock-in recorded yet today</b>
+                  <p className="sub">Click &ldquo;Clock In&rdquo; above to begin recording your shift punches and breaks.</p>
+                </div>
+              ) : (
+                <div className="att-tl-list">
+                  {todayTimelineEntries.map((ev) => (
+                    <div key={ev.id} className="att-tl-item">
+                      <span className={`att-tl-dot ${ev.tone}`} />
+                      <div className={`att-tl-box ${ev.tone}`}>
+                        <div className="att-tl-row">
+                          <b>{ev.title}</b>
+                          <span className="att-tl-time">{ev.time}</span>
+                        </div>
+                        <div className="att-tl-desc">{ev.subtitle}</div>
+                        {ev.badge && <span className="att-tl-badge">{ev.badge}</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
+
               <button
-                className="btn r"
-                id="co"
                 type="button"
-                disabled={busy || !myTodayRec || !!myTodayRec.out}
-                onClick={async () => {
-                  if (!myTodayRec) return;
-                  setBusy(true);
-                  try {
-                    await onClockOut(myTodayRec, fmtHours(liveHours));
-                  } finally {
-                    setBusy(false);
-                  }
+                className="att-panel-link"
+                onClick={() => {
+                  setMonth(td.slice(0, 7));
+                  setSelectedDay(td);
+                  setTab('ak');
                 }}
               >
-                Clock out
+                View Monthly Attendance Audit Log →
               </button>
+            </div>
+
+            <div className="att-right-stack">
+              <div className="att-panel-card">
+                <div className="att-panel-hd">
+                  <div>
+                    <h3>Weekly Shift Roster &amp; Hours Log</h3>
+                    <div className="sub">
+                      Scheduled: {round1(weeklyStats.scheduledHours)}h · Completed: {weeklyStats.totalHours}h
+                      {weeklyStats.totalOt > 0 ? ` · Overtime: +${weeklyStats.totalOt}h` : ''}
+                    </div>
+                  </div>
+                  <span className="att-week-pill">{td.slice(0, 7)}</span>
+                </div>
+
+                <div className="att-roster-list">
+                  {currentWeekRoster.map((r) => {
+                    const isActiveDay = r.date === td && r.rec?.in && !r.rec.out;
+                    const badgeCls =
+                      r.status === 'Present'
+                        ? 'present'
+                        : isActiveDay || r.status === 'Working'
+                        ? 'active'
+                        : r.status === 'Late' || r.status === 'Half day'
+                        ? 'warn'
+                        : 'muted';
+                    return (
+                      <div
+                        key={r.date}
+                        className={`att-roster-row${r.date === td ? ' is-today' : ''}`}
+                        onClick={() => {
+                          setMonth(r.date.slice(0, 7));
+                          setSelectedDay(r.date);
+                          setTab('ak');
+                        }}
+                      >
+                        <div className="att-roster-day">
+                          <b>{r.dayNum}</b>
+                          <span>{r.dayShort}</span>
+                        </div>
+                        <div className="att-roster-main">
+                          <div className="att-roster-time">
+                            {r.rec?.in
+                              ? `${r.rec.in} – ${r.rec.out || 'In Progress'}`
+                              : r.hol
+                              ? `Holiday: ${r.hol.name}`
+                              : r.working
+                              ? `Scheduled: ${settings.st} – ${settings.en}`
+                              : 'Weekly Off'}
+                          </div>
+                          <div className="sub">
+                            {r.rec?.location || me.location}
+                            {r.rec?.note ? ` · ${r.rec.note}` : ''}
+                          </div>
+                        </div>
+                        <div className="att-roster-hrs">
+                          <b>{r.hours > 0 ? fmtHours(r.hours) : r.working ? `${round1(shiftHours)}h Planned` : 'Off'}</b>
+                          {r.overtime > 0 && <span>+{round1(r.overtime)}h OT</span>}
+                        </div>
+                        <span className={`att-roster-badge ${badgeCls}`}>
+                          {isActiveDay ? 'Active Now' : r.status}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="att-roster-foot">
+                  <span>
+                    Weekly target completion: <b>{weeklyStats.pct}%</b>
+                  </span>
+                  <button
+                    type="button"
+                    className="att-text-link"
+                    onClick={() => setTab('ak')}
+                  >
+                    Open Monthly Calendar →
+                  </button>
+                </div>
+              </div>
+
+              <div className="att-policy-callout">
+                <div className="att-policy-ic">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                  </svg>
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <b>Shift &amp; Regularization Policy</b>
+                  <div className="sub">
+                    Core window {settings.st}–{settings.en} with {settings.gr}-min grace period ({addMinsToTime(settings.st, settings.gr)} cutoff).
+                  </div>
+                </div>
+                {isAdmin && (
+                  <button type="button" className="btn g" onClick={() => setTab('st')}>
+                    Policy Settings
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* My Month Tab */}
+      {/* ================= MY MONTH TAB ================= */}
       {tab === 'ak' && (
-        <div className="glass sec" id="rc3">
-          <h3>Attendance record</h3>
-          <div className="row">
-            <div>
-              <label htmlFor="am">Month</label>
-              <input
-                type="month"
-                id="am"
-                value={month}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val) {
-                    setMonth(val);
-                    setSelectedDay(td.slice(0, 7) === val ? td : `${val}-01`);
-                  }
-                }}
-              />
-            </div>
-            <div style={{ flex: '0 0 auto', minWidth: 'auto' }}>
-              <button className="btn g" id="mp" type="button" onClick={() => shiftMonth(-1)}>
-                ‹
-              </button>
-            </div>
-            <div style={{ flex: '0 0 auto', minWidth: 'auto' }}>
-              <button className="btn g" id="mn" type="button" onClick={() => shiftMonth(1)}>
-                ›
-              </button>
-            </div>
-            {isDeveloper && (
-              <div id="aew">
-                <label htmlFor="ae">Employee</label>
-                <select
-                  id="ae"
-                  value={activeEmp.name}
-                  onChange={(e) => setSelectedEmpName(e.target.value)}
-                >
-                  {directory.map((d) => (
-                    <option key={d.docId} value={d.name}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            {isViewingOwnCalendar && (
-              <div style={{ flex: '0 0 auto', minWidth: 'auto' }}>
+        <div className="att-page" id="rc3">
+          {renderSubNav(
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span className="att-loc-chip">
+                {activeEmp.location} · {activeEmp.role}
+              </span>
+              {isViewingOwnCalendar && (
                 <button
                   className="btn td-add-btn"
                   id="att-add-todo"
@@ -995,199 +1753,265 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M12 5v14M5 12h14" />
                   </svg>
-                  <span>Add to-do</span>
+                  <span>+ Add To-Do / Note</span>
                 </button>
-              </div>
-            )}
-          </div>
-
-          <div className="grid" id="ak" style={{ marginTop: 14 }}>
-            {(
-              [
-                ['Working days', monthData.stats.w, ''],
-                ['Present', monthData.stats.p, ''],
-                ['Late marks', monthData.stats.l, 'o'],
-                ['Absent', monthData.stats.ab, 'r'],
-                ['Hours worked', monthData.stats.h, ''],
-                ['Overtime (h)', monthData.stats.ot, 'o'],
-                ['Attendance', `${monthData.stats.pct}%`, ''],
-              ] as Array<[string, string | number, string]>
-            ).map(([label, val, cls], idx) => (
-              <div
-                key={label}
-                className="glass card"
-                style={{ animationDelay: `${idx * 0.05}s` }}
-              >
-                <div className="sub">{label}</div>
-                <div className={`big ${cls}`}>{val}</div>
-              </div>
-            ))}
-          </div>
-
-          {isViewingOwnCalendar && (
-            <div className="cal-bar">
-              <span className="cal-hint">
-                Double-click any date card to add or edit a sticky-note to-do list.
-              </span>
-              {monthTodoStats.total > 0 && (
-                <span className="cal-todo-sum">
-                  {monthTodoStats.open} open · {monthTodoStats.done} done this month
-                </span>
               )}
             </div>
           )}
 
-          <div className="cal" id="cal" style={{ marginTop: 10 }}>
-            {DAY_NAMES.map((d) => (
-              <div key={d} className="ch">
-                {d}
-              </div>
-            ))}
-            {Array.from({ length: monthData.firstDow }).map((_, idx) => (
-              <div key={`e-${idx}`} className="cd e" />
-            ))}
-            {monthData.cells.map((c) => {
-              const dayTodos = isViewingOwnCalendar ? myTodosByDate[c.date] || [] : [];
-              const noteColor: TodoNoteColor =
-                dayTodos.find((t) => !t.done)?.color || dayTodos[0]?.color || 'yellow';
-              const allDone = dayTodos.length > 0 && dayTodos.every((t) => t.done);
-              const visibleTodos = dayTodos.slice(0, 2);
-              const extraCount = dayTodos.length - visibleTodos.length;
-
-              return (
-                <div
-                  key={c.date}
-                  className={`cd ${c.status ? `s-${c.status.replace(/[ -]/g, '')}` : ''} ${
-                    c.date === td ? 'td' : ''
-                  } ${c.date === activeDay ? 'sel' : ''} ${dayTodos.length > 0 ? 'has-note' : ''}`}
-                  title={
-                    isViewingOwnCalendar
-                      ? 'Click to select · Double-click to add or edit sticky-note to-do'
-                      : undefined
-                  }
-                  onClick={() => setSelectedDay(c.date)}
-                  onDoubleClick={() => {
-                    if (isViewingOwnCalendar) {
-                      openTodoModal(c.date);
+          {/* Month & Employee Filter Bar */}
+          <div className="att-ak-bar">
+            <div className="att-ak-ctrl">
+              <label htmlFor="am">AUDIT MONTH</label>
+              <div className="att-month-combo">
+                <input
+                  type="month"
+                  id="am"
+                  value={month}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val) {
+                      setMonth(val);
+                      setSelectedDay(td.slice(0, 7) === val ? td : `${val}-01`);
                     }
                   }}
-                >
-                  <div className="cd-top">
-                    <b className="cd-num">{c.day}</b>
-                    <div className="cd-top-r">
-                      {(c.rec?.in || c.hol) && (
-                        <span className="cd-time">
-                          {c.rec?.in ? c.rec.in : c.hol ? 'Holiday' : ''}
-                        </span>
-                      )}
-                      {isViewingOwnCalendar && (
-                        <button
-                          type="button"
-                          className="cd-add"
-                          aria-label={`Add to-do for ${c.date}`}
-                          title="Add to-do"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openTodoModal(c.date);
-                          }}
-                        >
-                          +
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                />
+                <button className="att-step-btn" id="mp" type="button" onClick={() => shiftMonth(-1)}>
+                  ‹
+                </button>
+                <button className="att-step-btn" id="mn" type="button" onClick={() => shiftMonth(1)}>
+                  ›
+                </button>
+              </div>
+            </div>
 
-                  {dayTodos.length > 0 && (
-                    <div className={`cd-sticky st-${noteColor}${allDone ? ' all-done' : ''}`}>
-                      {visibleTodos.map((item) => (
-                        <div
-                          key={item.todoId}
-                          className={`cd-sticky-ln${item.done ? ' done' : ''}`}
-                        >
-                          <span className="cd-sticky-chk" aria-hidden="true">
-                            {item.done ? '✓' : '·'}
-                          </span>
-                          <span className="cd-sticky-tx">{item.text}</span>
-                        </div>
-                      ))}
-                      {extraCount > 0 && (
-                        <div className="cd-sticky-more">+{extraCount} more</div>
-                      )}
-                    </div>
+            {isDeveloper && (
+              <div className="att-ak-ctrl" id="aew">
+                <label htmlFor="ae">EMPLOYEE PERSONNEL</label>
+                <select
+                  id="ae"
+                  value={activeEmp.name}
+                  onChange={(e) => setSelectedEmpName(e.target.value)}
+                >
+                  {directory.map((d) => (
+                    <option key={d.docId} value={d.name}>
+                      {d.name} ({d.empId} · {d.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="att-ak-actions">
+              <button
+                type="button"
+                className="btn g"
+                onClick={() => handleExportSingleMonthTimesheet(activeEmp, month)}
+              >
+                Export Log (.xlsx)
+              </button>
+            </div>
+          </div>
+
+          {/* 7 KPI Strip */}
+          <div className="att-ak-kpis" id="ak">
+            {(
+              [
+                ['WORKING DAYS', monthData.stats.w, 'Scheduled to date', ''],
+                ['PRESENT', monthData.stats.p, `${monthData.stats.w} working days`, 'b'],
+                ['LATE MARKS', monthData.stats.l, `>${settings.gr}m grace`, 'o'],
+                ['ABSENT', monthData.stats.ab, 'Unlogged workdays', 'r'],
+                ['HOURS WORKED', `${monthData.stats.h}h`, `${round1(shiftHours)}h daily target`, ''],
+                ['OVERTIME (H)', `${monthData.stats.ot}h`, 'Above shift close', 'o'],
+                ['ATTENDANCE', `${monthData.stats.pct}%`, 'Monthly compliance', 'b'],
+              ] as Array<[string, string | number, string, string]>
+            ).map(([label, val, subTxt, cls]) => (
+              <div key={label} className="att-ak-kpi">
+                <span className="att-ak-kpi-lbl">{label}</span>
+                <div className={`att-ak-kpi-val ${cls}`}>{val}</div>
+                <span className="att-ak-kpi-sub">{subTxt}</span>
+              </div>
+            ))}
+          </div>
+
+          {/* Calendar Panel */}
+          <div className="att-cal-panel">
+            <div className="att-cal-top">
+              <span className="cal-hint">
+                Double-click any date card to view or add a sticky-note to-do list.
+              </span>
+              <div className="att-cal-meta">
+                {isViewingOwnCalendar && monthTodoStats.total > 0 && (
+                  <span className="cal-todo-sum">
+                    {monthTodoStats.open} open · {monthTodoStats.done} done this month
+                  </span>
+                )}
+                <div className="lgd">
+                  <span>
+                    <i style={{ background: 'var(--blue)' }} />
+                    Present
+                  </span>
+                  <span>
+                    <i style={{ background: 'var(--org)' }} />
+                    Late / half day
+                  </span>
+                  <span>
+                    <i style={{ background: 'var(--red)' }} />
+                    Absent
+                  </span>
+                  <span>
+                    <i style={{ background: '#6b7a90' }} />
+                    Holiday
+                  </span>
+                  {isViewingOwnCalendar && (
+                    <span>
+                      <i style={{ background: '#f5d76e', border: '1px solid #d4a72c' }} />
+                      Sticky-note to-do
+                    </span>
                   )}
                 </div>
-              );
-            })}
-          </div>
-
-          <div className="lgd">
-            <span>
-              <i style={{ background: 'var(--blue)' }} />
-              Present
-            </span>
-            <span>
-              <i style={{ background: 'var(--org)' }} />
-              Late / half day
-            </span>
-            <span>
-              <i style={{ background: 'var(--red)' }} />
-              Absent
-            </span>
-            <span>
-              <i style={{ background: '#6b7a90' }} />
-              Holiday
-            </span>
-            {isViewingOwnCalendar && (
-              <span>
-                <i style={{ background: '#f5d76e', border: '1px solid #d4a72c' }} />
-                Sticky-note to-do
-              </span>
-            )}
-          </div>
-
-          <div className="glass card" id="dd" style={{ marginTop: 14 }}>
-            <div className="sub">
-              {activeDay} · {DAY_NAMES[new Date(`${activeDay}T00:00:00`).getDay()]}
-              {activeDayHol ? ` · ${activeDayHol.name}` : ''}
+              </div>
             </div>
-            <div className="att-day-head">
-              <b style={{ fontSize: 20 }}>{activeDayStatus || 'Upcoming'}</b>
-              <div className="att-day-metrics">
+
+            <div className="cal" id="cal">
+              {DAY_NAMES.map((d) => (
+                <div key={d} className="ch">
+                  {d}
+                </div>
+              ))}
+              {Array.from({ length: monthData.firstDow }).map((_, idx) => (
+                <div key={`e-${idx}`} className="cd e" />
+              ))}
+              {monthData.cells.map((c) => {
+                const dayTodos = isViewingOwnCalendar ? myTodosByDate[c.date] || [] : [];
+                const noteColor: TodoNoteColor =
+                  dayTodos.find((t) => !t.done)?.color || dayTodos[0]?.color || 'yellow';
+                const allDone = dayTodos.length > 0 && dayTodos.every((t) => t.done);
+                const visibleTodos = dayTodos.slice(0, 2);
+                const extraCount = dayTodos.length - visibleTodos.length;
+
+                return (
+                  <div
+                    key={c.date}
+                    className={`cd ${c.status ? `s-${c.status.replace(/[ -]/g, '')}` : ''} ${
+                      c.date === td ? 'td' : ''
+                    } ${c.date === activeDay ? 'sel' : ''} ${dayTodos.length > 0 ? 'has-note' : ''}`}
+                    title={
+                      isViewingOwnCalendar
+                        ? 'Click to select · Double-click to add or edit sticky-note to-do'
+                        : undefined
+                    }
+                    onClick={() => setSelectedDay(c.date)}
+                    onDoubleClick={() => {
+                      if (isViewingOwnCalendar) {
+                        openTodoModal(c.date);
+                      }
+                    }}
+                  >
+                    <div className="cd-top">
+                      <b className="cd-num">{c.day}</b>
+                      <div className="cd-top-r">
+                        {(c.rec?.in || c.hol) && (
+                          <span className="cd-time">
+                            {c.rec?.in ? c.rec.in : c.hol ? 'Holiday' : ''}
+                          </span>
+                        )}
+                        {isViewingOwnCalendar && (
+                          <button
+                            type="button"
+                            className="cd-add"
+                            aria-label={`Add to-do for ${c.date}`}
+                            title="Add to-do"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openTodoModal(c.date);
+                            }}
+                          >
+                            +
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {dayTodos.length > 0 && (
+                      <div className={`cd-sticky st-${noteColor}${allDone ? ' all-done' : ''}`}>
+                        {visibleTodos.map((item) => (
+                          <div
+                            key={item.todoId}
+                            className={`cd-sticky-ln${item.done ? ' done' : ''}`}
+                          >
+                            <span className="cd-sticky-chk" aria-hidden="true">
+                              {item.done ? '✓' : '·'}
+                            </span>
+                            <span className="cd-sticky-tx">{item.text}</span>
+                          </div>
+                        ))}
+                        {extraCount > 0 && (
+                          <div className="cd-sticky-more">+{extraCount} more</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Date Audit Record Card */}
+          <div className="att-audit-card" id="dd">
+            <div className="att-audit-top">
+              <div>
+                <div className="att-audit-kicker">
+                  <span>DATE AUDIT RECORD</span>
+                  <span className="att-audit-pill">{activeDayStatus || 'Upcoming'}</span>
+                </div>
+                <h4>
+                  {activeDay} · {DAY_NAMES[new Date(`${activeDay}T00:00:00`).getDay()]}
+                  {activeDayHol ? ` — ${activeDayHol.name}` : ` — ${activeEmp.name}`}
+                </h4>
+                <div className="sub">
+                  Location: {activeDayRec?.location || activeEmp.location} · Shift Window: {settings.st} – {settings.en}
+                </div>
+              </div>
+
+              <div className="att-audit-metrics">
                 <div>
-                  <div className="sub">In</div>
+                  <span>PUNCH IN</span>
                   <b>{activeDayRec?.in || '-'}</b>
                 </div>
                 <div>
-                  <div className="sub">Out</div>
+                  <span>PUNCH OUT</span>
                   <b>{activeDayRec?.out || '-'}</b>
                 </div>
                 <div>
-                  <div className="sub">Breaks</div>
+                  <span>BREAKS</span>
                   <b>{activeDayBreaks ? `${activeDayBreaks}m` : '-'}</b>
                 </div>
                 <div>
-                  <div className="sub">Hours</div>
-                  <b>{activeDayRec?.out ? fmtHours(calcWorkedHours(activeDayRec)) : '-'}</b>
+                  <span>EFFECTIVE HOURS</span>
+                  <b className="blue">
+                    {activeDayRec?.out ? fmtHours(calcWorkedHours(activeDayRec)) : '-'}
+                  </b>
                 </div>
                 <div>
-                  <div className="sub">Overtime</div>
-                  <b>{activeDayOt ? fmtHours(activeDayOt) : '-'}</b>
+                  <span>OVERTIME</span>
+                  <b>{activeDayOt ? `+${fmtHours(activeDayOt)}` : '-'}</b>
                 </div>
                 {canCorrectAttendance && activeDay <= td && (
                   <button
                     className="btn g att-corr-btn"
                     type="button"
-                    style={{ padding: '6px 10px', fontSize: 12 }}
                     onClick={openCorrectionModal}
                   >
-                    Correct
+                    Correct / Regularize
                   </button>
                 )}
               </div>
             </div>
+
             {activeDayRec?.note && (
-              <div className="sub" style={{ marginTop: 8 }}>
-                Correction note: {activeDayRec.note}
+              <div className="att-corr-note">
+                Correction note: <b>{activeDayRec.note}</b>
                 {activeDayRec.correctedBy ? ` (approved by ${activeDayRec.correctedBy})` : ''}
               </div>
             )}
@@ -1196,20 +2020,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               <div className="dd-todo">
                 <div className="dd-todo-hd">
                   <div className="dd-todo-title">
-                    <b>To-do sticky note</b>
+                    <b>To-Do Sticky Note:</b>
                     <span className="sub">
                       {activeDayTodos.length > 0
-                        ? `${activeDayTodos.filter((t) => t.done).length}/${activeDayTodos.length} completed`
-                        : 'No items for this date'}
+                        ? `${activeDayTodos.filter((t) => t.done).length}/${activeDayTodos.length} completed for ${activeDay}`
+                        : 'No items pinned for this date yet.'}
                     </span>
                   </div>
                   <button
                     type="button"
                     className="btn g"
-                    style={{ padding: '6px 11px', fontSize: 12 }}
+                    style={{ padding: '6px 12px', fontSize: 12 }}
                     onClick={() => openTodoModal(activeDay)}
                   >
-                    {activeDayTodos.length > 0 ? 'Manage note' : '+ Add to-do'}
+                    {activeDayTodos.length > 0 ? 'Manage note' : '+ Add To-Do'}
                   </button>
                 </div>
 
@@ -1260,9 +2084,263 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       )}
 
-      {/* Team Tab */}
+      {/* ================= TEAM TAB ================= */}
       {tab === 'tm' && canBrowseEmployees && (
-        <div className="tm-stack">
+        <div className="att-page tm-stack">
+          {renderSubNav(
+            <button
+              type="button"
+              className="btn tm-exp-btn"
+              disabled={!teamDateList.dates.length || teamFrom > teamTo || !teamExportData.selectedEmployees.length}
+              onClick={handleExportTeamExcel}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+              </svg>
+              <span>Export Roster (.xlsx)</span>
+            </button>
+          )}
+
+          {/* 4 Live Roster KPI Cards */}
+          <div className="att-tm-kpis">
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>ACTIVE ON DUTY</span>
+                <span className="att-kpi-ic blue">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="m17 11 2 2 4-4" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">
+                {pad(todayRosterSummary.working)}
+                <small className="att-live-txt"> · Live</small>
+              </div>
+              <div className="att-kpi-sub">
+                <span>Out of {todayRosterSummary.total} directory personnel</span>
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>NOT CLOCKED IN</span>
+                <span className="att-kpi-ic slate">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="m4.9 4.9 14.2 14.2" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">
+                {pad(todayRosterSummary.notClocked)}
+                <small className="att-pct-txt"> {todayRosterSummary.pendingPct}%</small>
+              </div>
+              <div className="att-kpi-sub">
+                <span>Awaiting check-in punch</span>
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>BREAK / OFF / SIGNED OUT</span>
+                <span className="att-kpi-ic amber">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="17" rx="2" />
+                    <path d="M8 2v4M16 2v4M3 10h18" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">
+                {pad(todayRosterSummary.onBreakOrOff)}
+                <small className="att-pct-txt"> {todayRosterSummary.offPct}% of roster</small>
+              </div>
+              <div className="att-kpi-sub">
+                <span>On break, off duty, or absent</span>
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>MORNING CADENCE</span>
+                <span className="att-kpi-ic blue">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 7v5l3 2" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">
+                {settings.st}
+                <small className="att-pct-txt"> – {settings.en}</small>
+              </div>
+              <div className="att-kpi-sub">
+                <span>Grace window: {settings.gr} mins</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Live Today Snapshot Table */}
+          <div className="glass sec att-tm-today" id="lb">
+            <div className="att-tm-hd">
+              <div>
+                <div className="att-tm-title-row">
+                  <h3>Today across the company</h3>
+                  <span className="att-cnt-pill">{filteredTodayRoster.length} Members</span>
+                </div>
+                <div className="sub">Real-time shift check-ins &amp; active session hours across KEJMIN hubs</div>
+              </div>
+
+              <div className="att-tm-tools">
+                <input
+                  type="text"
+                  className="att-tm-search"
+                  placeholder="Filter employee or role..."
+                  value={rosterSearch}
+                  onChange={(e) => setRosterSearch(e.target.value)}
+                />
+                <select
+                  className="att-tm-loc"
+                  value={rosterLocFilter}
+                  onChange={(e) => setRosterLocFilter(e.target.value)}
+                >
+                  <option value="All">All Locations</option>
+                  {locations.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                </select>
+                <div className="att-tm-seg">
+                  <button
+                    type="button"
+                    className={rosterStatusFilter === 'all' ? 'on' : ''}
+                    onClick={() => setRosterStatusFilter('all')}
+                  >
+                    All ({sortedDirectory.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={rosterStatusFilter === 'working' ? 'on' : ''}
+                    onClick={() => setRosterStatusFilter('working')}
+                  >
+                    Working ({todayRosterSummary.working})
+                  </button>
+                  <button
+                    type="button"
+                    className={rosterStatusFilter === 'pending' ? 'on' : ''}
+                    onClick={() => setRosterStatusFilter('pending')}
+                  >
+                    Pending ({todayRosterSummary.notClocked})
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="tbl m-card-tbl">
+              <table id="lt">
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Role</th>
+                    <th>Location</th>
+                    <th>Status</th>
+                    <th>In</th>
+                    <th>Out</th>
+                    <th>Hours</th>
+                    <th style={{ textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredTodayRoster.map((emp) => {
+                    const rec = (recordsByEmpAndDate[emp.name] || {})[td];
+                    const st = calcDayStatus(rec, td, emp.joinedAt, emp.location, settings, holidays);
+                    const hrs =
+                      st === 'Working' || st === 'On break'
+                        ? calcLiveWorkedHours(rec)
+                        : rec?.out
+                        ? calcWorkedHours(rec)
+                        : 0;
+                    const isSelfWorking = emp.empId === me.empId && rec && !rec.out;
+                    return (
+                      <tr
+                        key={emp.docId}
+                        className={emp.empId === me.empId ? 'is-me' : ''}
+                      >
+                        <td data-label="Employee">
+                          <div className="att-emp-cell">
+                            <span className="att-emp-av">{initialsOf(emp.name)}</span>
+                            <div className="att-emp-meta">
+                              <div className="att-emp-name">
+                                <b>{emp.name}</b>
+                                {emp.empId === me.empId && <span className="att-you-pill">YOU</span>}
+                              </div>
+                              <small>
+                                {emp.empId} · {emp.branch}
+                              </small>
+                            </div>
+                          </div>
+                        </td>
+                        <td data-label="Role">{emp.role}</td>
+                        <td data-label="Location">{emp.location}</td>
+                        <td data-label="Status">
+                          <span className={`tag ${st.replace(/[ -]/g, '')}`}>{st}</span>
+                        </td>
+                        <td data-label="In">{rec?.in || '—'}</td>
+                        <td data-label="Out">{rec?.out || '—'}</td>
+                        <td data-label="Hours" style={{ fontWeight: hrs > 0 ? 700 : 400 }}>
+                          {hrs > 0 ? fmtHours(hrs) : '—'}
+                        </td>
+                        <td data-label="Action" style={{ textAlign: 'right' }}>
+                          {isSelfWorking ? (
+                            <button
+                              type="button"
+                              className="att-row-btn"
+                              disabled={busy}
+                              onClick={async () => {
+                                if (!rec) return;
+                                setBusy(true);
+                                try {
+                                  await onClockOut(rec, fmtHours(hrs));
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              Clock Out
+                            </button>
+                          ) : isDeveloper ? (
+                            <button
+                              type="button"
+                              className="att-row-link"
+                              title={`Inspect ${emp.name}'s monthly attendance`}
+                              onClick={() => {
+                                setSelectedEmpName(emp.name);
+                                setTab('ak');
+                              }}
+                            >
+                              View Log →
+                            </button>
+                          ) : (
+                            <span className="sub">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredTodayRoster.length === 0 && (
+                    <tr>
+                      <td colSpan={8} style={{ textAlign: 'center', color: 'var(--mut)', padding: 20 }}>
+                        No personnel match your current search or status filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           {/* Date-Range Team Attendance Register & Excel Export */}
           <div className="glass sec" id="tm-export">
             <div className="tm-exp-hd">
@@ -1537,215 +2615,387 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             )}
           </div>
 
-          {/* Live Today Snapshot */}
-          <div className="glass sec" id="lb">
-            <h3>Today across the company</h3>
-            <div className="tbl m-card-tbl">
-              <table id="lt">
-                <thead>
-                  <tr>
-                    <th>Employee</th>
-                    <th>Role</th>
-                    <th>Location</th>
-                    <th>Status</th>
-                    <th>In</th>
-                    <th>Out</th>
-                    <th>Hours</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedDirectory.map((emp) => {
-                    const rec = (recordsByEmpAndDate[emp.name] || {})[td];
-                    const st = calcDayStatus(rec, td, emp.joinedAt, emp.location, settings, holidays);
-                    return (
-                      <tr
-                        key={emp.docId}
-                        style={isDeveloper ? { cursor: 'pointer' } : undefined}
-                        onClick={
-                          isDeveloper
-                            ? () => {
-                                setSelectedEmpName(emp.name);
-                                setTab('ak');
-                              }
-                            : undefined
-                        }
-                      >
-                        <td data-label="Employee">
-                          <b>{emp.name}</b>
-                        </td>
-                        <td data-label="Role">{emp.role}</td>
-                        <td data-label="Location">{emp.location}</td>
-                        <td data-label="Status">
-                          <span className={`tag ${st.replace(/[ -]/g, '')}`}>{st}</span>
-                        </td>
-                        <td data-label="In">{rec?.in || '-'}</td>
-                        <td data-label="Out">{rec?.out || '-'}</td>
-                        <td data-label="Hours">{rec?.out ? fmtHours(calcWorkedHours(rec)) : '-'}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+          {/* Bottom 3 Real Policy & Roster Summary Cards */}
+          <div className="att-tm-foot-cards">
+            <div className="att-foot-card">
+              <div className="att-foot-hd">
+                <b>Operational Shift Policy</b>
+                <span className="att-foot-pill blue">Active</span>
+              </div>
+              <p className="sub">
+                Core working window spans {settings.st} to {settings.en} ({round1(shiftHours)}h total) across{' '}
+                {settings.wd.length} active days per week.
+              </p>
+              <div className="att-foot-meta">
+                <span>Grace cutoff: {addMinsToTime(settings.st, settings.gr)}</span>
+                {isAdmin && (
+                  <button type="button" className="att-text-link" onClick={() => setTab('st')}>
+                    Configure →
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="att-foot-card">
+              <div className="att-foot-hd">
+                <b>Overtime &amp; Half-Day Rules</b>
+                <span className="att-foot-pill slate">{round1(shiftHours)}h Std</span>
+              </div>
+              <p className="sub">
+                Shifts logged under 4 hours are flagged as Half-Day. Hours worked beyond {settings.en} or on non-working days accrue overtime automatically.
+              </p>
+              <div className="att-foot-meta">
+                <span>Grace Allowed: {settings.gr} mins</span>
+                <span>Locations: {locations.length}</span>
+              </div>
+            </div>
+
+            <div className="att-foot-card">
+              <div className="att-foot-hd">
+                <b>Upcoming Holiday &amp; Roster</b>
+                <span className="att-foot-pill ok">Live Sync</span>
+              </div>
+              <p className="sub">
+                {nextUpcomingHoliday
+                  ? `Next gazetted holiday: ${nextUpcomingHoliday.name} on ${nextUpcomingHoliday.date} (${nextUpcomingHoliday.location}).`
+                  : 'No upcoming holidays configured in the active roster calendar.'}
+              </p>
+              <div className="att-foot-meta">
+                <span>Pending check-ins today: {todayRosterSummary.notClocked}</span>
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Settings Tab */}
+      {/* ================= SETTINGS TAB ================= */}
       {tab === 'st' && isAdmin && (
-        <div className="glass sec" id="asx">
-          <h3>Working days, shift and holidays</h3>
-          <label>Working days</label>
-          <div className="pc" id="wdc">
-            {DAY_NAMES.map((d, i) => (
-              <label key={d}>
-                <input
-                  type="checkbox"
-                  checked={settings.wd.includes(i)}
-                  onChange={(e) => toggleWorkDay(i, e.target.checked)}
-                />
-                {d}
-              </label>
-            ))}
-          </div>
-
-          <div className="row">
+        <div className="att-page" id="asx">
+          <div className="att-head">
             <div>
-              <label htmlFor="ss">Shift start</label>
-              <input
-                type="time"
-                id="ss"
-                value={settings.st}
-                onChange={(e) =>
-                  onSaveSettings({
-                    settingId: 'attendance',
-                    wd: settings.wd,
-                    st: e.target.value || settings.st,
-                    en: settings.en,
-                    gr: settings.gr,
-                    orgId: 'kejmin',
-                  })
-                }
-              />
+              <div className="att-kicker-crumb">ATTENDANCE MANAGEMENT / OPERATIONAL POLICIES</div>
+              <h1>Attendance Settings &amp; Shift Policy</h1>
+              <p className="sub">
+                Configure core operational shifts, punctuality grace thresholds, and regional holidays.
+              </p>
             </div>
-            <div>
-              <label htmlFor="se">Shift end</label>
-              <input
-                type="time"
-                id="se"
-                value={settings.en}
-                onChange={(e) =>
-                  onSaveSettings({
-                    settingId: 'attendance',
-                    wd: settings.wd,
-                    st: settings.st,
-                    en: e.target.value || settings.en,
-                    gr: settings.gr,
-                    orgId: 'kejmin',
-                  })
-                }
-              />
-            </div>
-            <div>
-              <label htmlFor="sg">Grace (minutes)</label>
-              <input
-                type="number"
-                id="sg"
-                min={0}
-                max={240}
-                value={settings.gr}
-                onChange={(e) =>
-                  onSaveSettings({
-                    settingId: 'attendance',
-                    wd: settings.wd,
-                    st: settings.st,
-                    en: settings.en,
-                    gr: Math.max(0, Math.min(240, Number(e.target.value) || 0)),
-                    orgId: 'kejmin',
-                  })
-                }
-              />
-            </div>
-          </div>
-
-          <label>Holiday calendar</label>
-          <div className="row">
-            <div>
-              <label htmlFor="hd">Date</label>
-              <input
-                type="date"
-                id="hd"
-                value={holDate}
-                onChange={(e) => setHolDate(e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="hn">Holiday name</label>
-              <input
-                id="hn"
-                placeholder="e.g. Diwali"
-                value={holName}
-                onChange={(e) => setHolName(e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="hlc">Location</label>
-              <select id="hlc" value={holLoc} onChange={(e) => setHolLoc(e.target.value)}>
-                <option value="All">All</option>
-                {locations.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div style={{ flex: 0 }}>
+            <div className="att-head-acts">
+              {onNavigate && (
+                <button type="button" className="btn g" onClick={() => onNavigate('log')}>
+                  Audit Log
+                </button>
+              )}
+              {settingsDirty && (
+                <button type="button" className="btn g" onClick={handleDiscardSettings}>
+                  Discard
+                </button>
+              )}
               <button
-                className="btn"
-                id="hadd"
                 type="button"
-                onClick={async () => {
-                  if (!holDate || !holName.trim()) return;
-                  await onAddHoliday(holDate, holName.trim(), holLoc);
-                  setHolDate('');
-                  setHolName('');
-                }}
+                className="btn"
+                disabled={savingSettings || !settingsDirty}
+                onClick={() => void handleSaveSettingsConfig()}
               >
-                Add holiday
+                {savingSettings
+                  ? 'Saving...'
+                  : settingsSavedFlag
+                  ? 'Saved'
+                  : 'Save Configuration'}
               </button>
             </div>
           </div>
 
-          <div id="hl" style={{ marginTop: 10 }}>
-            {sortedHolidays.map((h) => (
-              <div
-                key={h.holidayId}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '7px 0',
-                  borderTop: '1px solid var(--bd)',
-                }}
-              >
-                <span>
-                  {h.date} · {h.name}
-                  {h.location && h.location !== 'All' ? ` (${h.location})` : ''}
+          {renderSubNav()}
+
+          {/* 4 Policy KPI Cards */}
+          <div className="att-st-kpis">
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>STANDARD WORK WEEK</span>
+                <span className="att-kpi-ic blue">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="17" rx="2" />
+                    <path d="M8 2v4M16 2v4M3 10h18" />
+                  </svg>
                 </span>
+              </div>
+              <div className="att-kpi-val">
+                {draftWd.length} Days · {round1(draftWd.length * draftShiftHours)} hrs
+              </div>
+              <div className="att-kpi-sub">
+                <span>{draftWd.map((i) => DAY_NAMES[i].slice(0, 3)).join(', ') || 'No days active'}</span>
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>CORE SHIFT WINDOW</span>
+                <span className="att-kpi-ic slate">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 7v5l3 2" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">
+                {draftSt} – {draftEn}
+              </div>
+              <div className="att-kpi-sub">
+                <span>{round1(draftShiftHours)}h total operational span</span>
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>PUNCTUALITY GRACE</span>
+                <span className="att-kpi-ic amber">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">{draftGr} Minutes</div>
+              <div className="att-kpi-sub">
+                <span>Late mark triggered after {addMinsToTime(draftSt, draftGr)}</span>
+              </div>
+            </div>
+
+            <div className="att-kpi">
+              <div className="att-kpi-top">
+                <span>GAZETTED HOLIDAYS</span>
+                <span className="att-kpi-ic blue">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" />
+                  </svg>
+                </span>
+              </div>
+              <div className="att-kpi-val">{sortedHolidays.length} Configured</div>
+              <div className="att-kpi-sub">
+                <span>
+                  {nextUpcomingHoliday
+                    ? `Next: ${nextUpcomingHoliday.name}`
+                    : 'No upcoming dates'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Working Days & Shift Schedule Card */}
+          <div className="att-st-card">
+            <div className="att-st-card-hd">
+              <div>
+                <h3>Working Days, Shift Schedule &amp; Grace Period</h3>
+                <div className="sub">
+                  Configure baseline operational parameters for shift compliance, attendance logs, and late calculation.
+                </div>
+              </div>
+              <div className="att-st-presets">
+                <span>PRESETS:</span>
                 <button
-                  className="btn g"
                   type="button"
-                  onClick={() => onRemoveHoliday(h)}
+                  className={`att-preset-btn${
+                    JSON.stringify([...draftWd].sort()) === JSON.stringify([1, 2, 3, 4, 5]) ? ' on' : ''
+                  }`}
+                  onClick={() => {
+                    setDraftWd([1, 2, 3, 4, 5]);
+                    setSettingsSavedFlag(false);
+                  }}
                 >
-                  Remove
+                  5-Day (Mon–Fri)
+                </button>
+                <button
+                  type="button"
+                  className={`att-preset-btn${
+                    JSON.stringify([...draftWd].sort()) === JSON.stringify([1, 2, 3, 4, 5, 6]) ? ' on' : ''
+                  }`}
+                  onClick={() => {
+                    setDraftWd([1, 2, 3, 4, 5, 6]);
+                    setSettingsSavedFlag(false);
+                  }}
+                >
+                  6-Day (Mon–Sat)
                 </button>
               </div>
-            ))}
+            </div>
+
+            <div className="att-st-days-hd">
+              <span>Standard Operational Days</span>
+              <small className="sub">Tap day to toggle working status</small>
+            </div>
+            <div className="att-st-days" id="wdc">
+              {DAY_NAMES.map((d, i) => {
+                const active = draftWd.includes(i);
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`att-day-tile${active ? ' on' : ''}`}
+                    onClick={() => toggleDraftWorkDay(i)}
+                  >
+                    <div className="att-day-top">
+                      <b>{d.slice(0, 3)}</b>
+                      <span className={`att-day-chk${active ? ' on' : ''}`}>
+                        {active ? '✓' : ''}
+                      </span>
+                    </div>
+                    <span className="att-day-sub">
+                      {active ? `${draftSt} – ${draftEn}` : 'Rest Day'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="att-st-params">
+              <div className="att-st-param">
+                <label htmlFor="ss">SHIFT START</label>
+                <input
+                  type="time"
+                  id="ss"
+                  value={draftSt}
+                  onChange={(e) => {
+                    setDraftSt(e.target.value || settings.st);
+                    setSettingsSavedFlag(false);
+                  }}
+                />
+                <span className="sub">Standard morning start time</span>
+              </div>
+              <div className="att-st-param">
+                <label htmlFor="se">SHIFT END</label>
+                <input
+                  type="time"
+                  id="se"
+                  value={draftEn}
+                  onChange={(e) => {
+                    setDraftEn(e.target.value || settings.en);
+                    setSettingsSavedFlag(false);
+                  }}
+                />
+                <span className="sub">{round1(draftShiftHours)} hrs total span</span>
+              </div>
+              <div className="att-st-param">
+                <label htmlFor="sg">GRACE ALLOWED (MIN)</label>
+                <input
+                  type="number"
+                  id="sg"
+                  min={0}
+                  max={240}
+                  value={draftGr}
+                  onChange={(e) => {
+                    setDraftGr(Math.max(0, Math.min(240, Number(e.target.value) || 0)));
+                    setSettingsSavedFlag(false);
+                  }}
+                />
+                <span className="sub">Late mark logged after {addMinsToTime(draftSt, draftGr)}</span>
+              </div>
+              <div className="att-st-param readonly">
+                <label>HALF-DAY THRESHOLD</label>
+                <div className="att-st-static">4.0 Hours</div>
+                <span className="sub">Worked &lt; 4h counts as Half Day</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Holiday Calendar Card */}
+          <div className="att-st-card">
+            <div className="att-st-card-hd">
+              <div>
+                <h3>Holiday Calendar &amp; Observances</h3>
+                <div className="sub">
+                  Define national, statutory, and site-specific holidays across KEJMIN locations.
+                </div>
+              </div>
+              <span className="att-cnt-pill">{sortedHolidays.length} Total</span>
+            </div>
+
+            <div className="att-hol-form">
+              <div>
+                <label htmlFor="hd">DATE</label>
+                <input
+                  type="date"
+                  id="hd"
+                  value={holDate}
+                  onChange={(e) => setHolDate(e.target.value)}
+                />
+              </div>
+              <div style={{ flex: 1.6 }}>
+                <label htmlFor="hn">HOLIDAY NAME</label>
+                <input
+                  id="hn"
+                  placeholder="e.g. Diwali, Gandhi Jayanti"
+                  value={holName}
+                  onChange={(e) => setHolName(e.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="hlc">LOCATION SCOPE</label>
+                <select id="hlc" value={holLoc} onChange={(e) => setHolLoc(e.target.value)}>
+                  <option value="All">All Locations</option>
+                  {locations.map((l) => (
+                    <option key={l} value={l}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="att-hol-add-wrap">
+                <button
+                  className="btn"
+                  id="hadd"
+                  type="button"
+                  disabled={!holDate || !holName.trim()}
+                  onClick={async () => {
+                    if (!holDate || !holName.trim()) return;
+                    await onAddHoliday(holDate, holName.trim(), holLoc);
+                    setHolDate('');
+                    setHolName('');
+                  }}
+                >
+                  + Add Holiday
+                </button>
+              </div>
+            </div>
+
+            <div className="att-hol-list" id="hl">
+              {sortedHolidays.map((h) => {
+                const [, mo, dy] = h.date.split('-');
+                const moLabel = SHORT_MONTHS[Math.max(0, (Number(mo) || 1) - 1)] || 'HOL';
+                return (
+                  <div key={h.holidayId} className="att-hol-row">
+                    <div className="att-hol-date-badge">
+                      <span>{moLabel}</span>
+                      <b>{dy || h.date.slice(-2)}</b>
+                    </div>
+                    <div className="att-hol-info">
+                      <div className="att-hol-title">
+                        <b>{h.name}</b>
+                        <span className={`att-hol-scope ${h.location === 'All' ? 'all' : 'site'}`}>
+                          {h.location === 'All' ? 'All Locations' : h.location}
+                        </span>
+                      </div>
+                      <span className="sub">{h.date}</span>
+                    </div>
+                    <button
+                      className="att-hol-rm"
+                      type="button"
+                      onClick={() => onRemoveHoliday(h)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                );
+              })}
+              {sortedHolidays.length === 0 && (
+                <div className="sub" style={{ textAlign: 'center', padding: 16 }}>
+                  No holidays configured yet. Add a scheduled holiday above.
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Attendance Correction Modal (Blueprint: requires reason & logs approver) */}
+      {/* Attendance Correction Modal */}
       {showCorrect && canCorrectAttendance && (
         <div
           className="ov"
@@ -1805,7 +3055,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       )}
 
-      {/* Calendar Sticky-Note To-Do Modal (Portaled so sidebar never overlaps) */}
+      {/* Calendar Sticky-Note To-Do Modal */}
       {todoModalDate &&
         isViewingOwnCalendar &&
         createPortal(

@@ -27,6 +27,11 @@ service cloud.firestore {
       return isEmailVerified() || isBoundEmployee();
     }
 
+    function isCurrentBoundEmp(empId) {
+      return isBoundEmployee() &&
+        get(/databases/$(database)/documents/authBindings/$(request.auth.uid)).data.empId == empId;
+    }
+
     function isAdminEmail() {
       return isEmailVerified() && request.auth.token.email == 'krushna.hka2@gmail.com';
     }
@@ -35,6 +40,9 @@ service cloud.firestore {
       return isAdminEmail() || (
         isVerified() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      ) || (
+        isBoundEmployee() &&
+        get(/databases/$(database)/documents/authBindings/$(request.auth.uid)).data.role in ['Developer', 'Company Owner']
       );
     }
 
@@ -43,6 +51,9 @@ service cloud.firestore {
         isVerified() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'Developer'
+      ) || (
+        isBoundEmployee() &&
+        get(/databases/$(database)/documents/authBindings/$(request.auth.uid)).data.role == 'Developer'
       );
     }
 
@@ -60,7 +71,21 @@ service cloud.firestore {
       return isDeveloper() ? 'Developer' : (
         isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
           ? get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role
-          : ''
+          : (isBoundEmployee() ? get(/databases/$(database)/documents/authBindings/$(request.auth.uid)).data.role : '')
+      );
+    }
+
+    function isFolderDeleter() {
+      return isAdmin() || (
+        isBoundEmployee() &&
+        get(/databases/$(database)/documents/authBindings/$(request.auth.uid)).data.role in ['Developer', 'Company Owner', 'Finalizer']
+      );
+    }
+
+    function isTaskEditor() {
+      return isAdmin() || (
+        isBoundEmployee() &&
+        get(/databases/$(database)/documents/authBindings/$(request.auth.uid)).data.role in ['Developer', 'Company Owner', 'Auditor']
       );
     }
 
@@ -152,7 +177,7 @@ service cloud.firestore {
           'active', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'empId', 'docId', 'authUid', 'email', 'phone',
+          'empId', 'docId', 'authUid', 'email', 'phone', 'whatsappPhone',
           'passwordHash', 'passwordSalt', 'twoStepEnabled',
           'active', 'createdAt', 'updatedAt'
         ]) &&
@@ -161,6 +186,7 @@ service cloud.firestore {
         data.authUid is string && data.authUid.size() <= 128 &&
         data.email is string && data.email.size() <= 200 &&
         data.phone is string && data.phone.size() <= 30 &&
+        (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 20)) &&
         data.passwordHash is string && data.passwordHash.size() >= 16 && data.passwordHash.size() <= 128 &&
         data.passwordSalt is string && data.passwordSalt.size() >= 8 && data.passwordSalt.size() <= 64 &&
         data.twoStepEnabled is bool &&
@@ -421,8 +447,8 @@ service cloud.firestore {
         data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
         data.sizeBytes is number && data.sizeBytes >= 0 &&
         data.driveFileId is string && data.driveFileId.size() >= 1 && data.driveFileId.size() <= 128 &&
-        data.webViewLink is string && data.webViewLink.size() >= 1 && data.webViewLink.size() <= 600 &&
-        data.webContentLink is string && data.webContentLink.size() <= 600 &&
+        data.webViewLink is string && data.webViewLink.size() >= 1 && data.webViewLink.size() <= 1000 &&
+        data.webContentLink is string && data.webContentLink.size() <= 1000 &&
         data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 60 &&
         data.location is string && data.location.size() >= 1 && data.location.size() <= 60 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
@@ -632,7 +658,7 @@ service cloud.firestore {
             roleRank(get(/databases/$(database)/documents/directory/$(empDocId)).data.role) < roleRank(actorRole())
           ) || (
             existing().authUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'passwordHash', 'passwordSalt', 'twoStepEnabled', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'whatsappPhone', 'passwordHash', 'passwordSalt', 'twoStepEnabled', 'updatedAt'])
           )
         );
       allow delete: if isVerified() && isValidId(empDocId) && (
@@ -730,13 +756,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().updatedAt == request.time &&
-        (existing().status != 'closed' || isAdmin()) && (
-          isAdmin() ||
-          (
-            existing().createdByUid == request.auth.uid &&
-            existing().status == 'open' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'branch', 'location', 'priority', 'dueAt', 'dueTime', 'repeatMode', 'repeatSeriesId', 'path', 'stage', 'status', 'updatedAt'])
-          ) ||
+        (existing().status != 'closed' || isTaskEditor()) && (
+          isTaskEditor() ||
           (
             incoming().stage == existing().stage + 1 &&
             incoming().status == (incoming().stage >= existing().path.size() ? 'closed' : 'open') &&
@@ -866,16 +887,14 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
-            existing().createdByUid == request.auth.uid &&
+            (existing().createdByUid == request.auth.uid || isCurrentBoundEmp(existing().createdByEmpId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'parentId', 'branch', 'location', 'accessScope', 'allowedEmpIds',
               'description', 'driveFolderId', 'driveUrl', 'updatedAt'
             ])
           )
         );
-      allow delete: if isVerified() && isValidId(folderId) && (
-        isAdmin() || existing().createdByUid == request.auth.uid
-      );
+      allow delete: if isVerified() && isValidId(folderId) && isFolderDeleter();
     }
 
     match /sharedFiles/{fileId} {
@@ -885,28 +904,32 @@ service cloud.firestore {
         incoming().fileId == fileId &&
         incoming().uploadedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (isDeveloper() || incoming().folderId.size() > 0);
+        incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(fileId) && isValidSharedFile(incoming()) &&
         incoming().fileId == existing().fileId &&
-        incoming().driveFileId == existing().driveFileId &&
+        (
+          incoming().driveFileId == existing().driveFileId ||
+          (
+            !existing().driveFileId.matches('^(krushna kejmin project|sf)/.*') &&
+            incoming().driveFileId.matches('^(krushna kejmin project|sf)/shf_[a-zA-Z0-9_\\-]+.*$')
+          )
+        ) &&
         incoming().orgId == existing().orgId &&
         incoming().uploadedByUid == existing().uploadedByUid &&
         incoming().uploadedByEmpId == existing().uploadedByEmpId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (isDeveloper() || incoming().folderId.size() > 0 || incoming().folderId == existing().folderId) && (
+        incoming().updatedAt == request.time && (
           isAdmin() || (
-            existing().uploadedByUid == request.auth.uid &&
+            (existing().uploadedByUid == request.auth.uid || isCurrentBoundEmp(existing().uploadedByEmpId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'folderId', 'mimeType', 'sizeBytes', 'branch', 'location', 'category',
               'description', 'accessScope', 'allowedEmpIds', 'allowDownload',
-              'webViewLink', 'webContentLink', 'updatedAt'
+              'driveFileId', 'webViewLink', 'webContentLink', 'updatedAt'
             ])
           )
         );
       allow delete: if isVerified() && isValidId(fileId) && (
-        isAdmin() || existing().uploadedByUid == request.auth.uid
+        isAdmin() || existing().uploadedByUid == request.auth.uid || isCurrentBoundEmp(existing().uploadedByEmpId)
       );
     }
 

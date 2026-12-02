@@ -1,0 +1,1991 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KMPL Mail Intelligence</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Font: Inter (Segoe UI / Fluent fallback) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f3f2f1;
+      color: #201f1e;
+      -webkit-font-smoothing: antialiased;
+    }
+    .fluent-border {
+      border-color: #edebe9;
+    }
+    .fluent-card {
+      background: #ffffff;
+      border: 1px solid #e6e4e2;
+      border-radius: 8px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.035), 0 0.5px 1.5px rgba(0, 0, 0, 0.04);
+      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease;
+    }
+    .fluent-card:hover {
+      border-color: #d2d0ce;
+      box-shadow: 0 8px 20px -4px rgba(0, 0, 0, 0.07), 0 2px 6px -1px rgba(0, 0, 0, 0.04);
+    }
+    .kpi-card {
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card:hover {
+      transform: translateY(-1.5px);
+    }
+    .exec-item-row {
+      border-radius: 6px;
+      transition: transform 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .exec-item-row:hover {
+      transform: translateX(2px);
+      box-shadow: 0 2px 6px rgba(0, 120, 212, 0.06);
+    }
+    .outlook-nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      color: #323130;
+      transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+    }
+    .outlook-nav-item:hover {
+      background-color: #eae8e6;
+    }
+    .outlook-nav-item.active {
+      background-color: #deecf9;
+      color: #005a9e;
+      font-weight: 600;
+      box-shadow: inset 3px 0 0 #0078d4;
+    }
+    .outlook-msg-item {
+      border-bottom: 1px solid #f0eeec;
+      border-left: 3px solid transparent;
+      transition: background-color 0.14s ease, border-left-color 0.14s ease;
+    }
+    .outlook-msg-item:hover {
+      background-color: #f6f5f4;
+    }
+    .outlook-msg-item.selected {
+      background-color: #eff6fc;
+      border-left-color: #0078d4;
+    }
+    /* Windows-style floating pop-out mail reader */
+    .mail-window {
+      position: fixed;
+      background: #ffffff;
+      border: 1px solid #c8c6c4;
+      border-radius: 8px;
+      box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.24), 0 6px 16px -4px rgba(0, 0, 0, 0.1);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-width: 380px;
+      min-height: 320px;
+      user-select: none;
+    }
+    .mail-window.focused {
+      border-color: #0078d4;
+      box-shadow: 0 26px 54px -10px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(0, 120, 212, 0.35);
+    }
+    .mail-window.maximized {
+      border-radius: 0;
+      border-left: none;
+      border-right: none;
+    }
+    .mail-window-body {
+      user-select: text;
+    }
+    .win-ctrl-btn {
+      width: 40px;
+      height: 32px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: rgba(255, 255, 255, 0.92);
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+    .win-ctrl-btn:hover {
+      background-color: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+    .win-ctrl-btn.close-btn:hover {
+      background-color: #e81123;
+      color: #ffffff;
+    }
+    .outlook-ribbon-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      color: #323130;
+      background: transparent;
+      border: 1px solid transparent;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .outlook-ribbon-btn:hover {
+      background-color: #edebe9;
+      border-color: #e1dfdd;
+    }
+    /* 8-direction Windows resize handles */
+    .resize-handle { position: absolute; z-index: 20; }
+    .resize-n  { top: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+    .resize-s  { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+    .resize-e  { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+    .resize-w  { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+    .resize-nw { top: -4px; left: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+    .resize-ne { top: -4px; right: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+    .resize-sw { bottom: -4px; left: -4px; width: 12px; height: 12px; cursor: nesw-resize; }
+    .resize-se { bottom: -4px; right: -4px; width: 12px; height: 12px; cursor: nwse-resize; }
+    @keyframes kejminFloat {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-4px); }
+    }
+    .kejmin-glass-fab {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.78) 0%, rgba(239, 246, 252, 0.62) 100%);
+      backdrop-filter: blur(18px) saturate(180%);
+      -webkit-backdrop-filter: blur(18px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      box-shadow: 0 12px 32px -6px rgba(0, 120, 212, 0.28), 0 4px 12px -2px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      animation: kejminFloat 3.8s ease-in-out infinite;
+    }
+    .kejmin-glass-fab:hover {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(222, 236, 249, 0.82) 100%);
+      box-shadow: 0 16px 38px -6px rgba(0, 120, 212, 0.38), 0 6px 16px -2px rgba(0, 0, 0, 0.12), inset 0 1px 0 #ffffff;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #c8c6c4; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #a19f9d; }
+  </style>
+</head>
+<body class="h-screen flex flex-col overflow-hidden bg-[#f3f2f1] text-[#201f1e]">
+
+  <!-- Floating Glassmorphism KEJMIN AI Logo Emblem -->
+  <button
+    type="button"
+    id="openKejminAiFab"
+    title="Open KEJMIN AI Personal Intelligence"
+    class="kejmin-glass-fab fixed bottom-12 right-5 z-[95] group flex items-center gap-2.5 pl-2 pr-3.5 py-2 rounded-full transition-all duration-200 cursor-pointer"
+  >
+    <span class="relative w-9 h-9 rounded-full bg-gradient-to-br from-[#0078d4] via-[#106ebe] to-[#004578] text-white flex items-center justify-center shadow-md shrink-0">
+      <svg class="w-4 h-4 text-amber-300 group-hover:rotate-45 transition-transform duration-300" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M12 2L14.8 8.8L22 12L14.8 15.2L12 22L9.2 15.2L2 12L9.2 8.8L12 2Z" />
+      </svg>
+      <span class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white"></span>
+    </span>
+    <span class="flex flex-col items-start text-left leading-none">
+      <span class="flex items-center gap-1">
+        <span class="text-xs font-extrabold tracking-wider text-[#004578]">KEJMIN</span>
+        <span class="px-1 py-0.5 rounded bg-[#0078d4] text-white text-[9px] font-extrabold leading-none">AI</span>
+      </span>
+      <span class="text-[10px] font-medium text-[#323130] mt-0.5">Ask Intelligence</span>
+    </span>
+  </button>
+
+  <!-- Toast Notification -->
+  <div id="toastBanner" class="fixed bottom-12 right-5 z-[9999] hidden transition-opacity duration-200">
+    <div class="bg-[#201f1e] text-white px-4 py-2 rounded shadow-lg text-xs font-medium flex items-center gap-2">
+      <span id="toastDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+      <span id="toastMessage">Updated</span>
+    </div>
+  </div>
+
+  <!-- Multi-Window Floating Container (for popped-out Outlook message windows) -->
+  <div id="mailWindowsLayer" class="pointer-events-none fixed inset-0 z-40"></div>
+
+  <!-- 1. Microsoft Outlook Top Suite Header Bar (#0078D4) -->
+  <header class="bg-[#0078d4] text-white h-12 px-3 sm:px-4 flex items-center justify-between gap-3 shrink-0 z-30 shadow-xs">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <!-- App Launcher Waffle Icon -->
+      <button type="button" id="toggleSidebarBtn" title="Toggle Folder Pane" class="p-1.5 rounded hover:bg-[#106ebe] transition shrink-0">
+        <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 16 16">
+          <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3A1.5 1.5 0 0 1 7 2.5v3A1.5 1.5 0 0 1 5.5 7h-3A1.5 1.5 0 0 1 1 5.5v-3zm8 0A1.5 1.5 0 0 1 10.5 1h3A1.5 1.5 0 0 1 15 2.5v3A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5v-3zm-8 8A1.5 1.5 0 0 1 2.5 9h3A1.5 1.5 0 0 1 7 10.5v3A1.5 1.5 0 0 1 5.5 15h-3A1.5 1.5 0 0 1 1 13.5v-3zm8 0A1.5 1.5 0 0 1 10.5 9h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 13.5v-3z"/>
+        </svg>
+      </button>
+
+      <span class="font-semibold text-[15px] tracking-tight truncate">KMPL Mail Intelligence</span>
+    </div>
+
+    <!-- Center Outlook Global Search Box -->
+    <div class="flex-1 max-w-xl mx-2 relative" id="globalSearchWrapper">
+      <div class="relative flex items-center bg-[#c7e0f4]/95 focus-within:bg-white rounded-[4px] h-8 px-2.5 transition shadow-2xs">
+        <svg class="w-4 h-4 text-[#005a9e] shrink-0 mr-2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z" />
+        </svg>
+        <input
+          type="text"
+          id="searchInput"
+          autocomplete="off"
+          placeholder="Search"
+          class="w-full bg-transparent text-xs text-[#201f1e] placeholder-[#005a9e]/80 focus:outline-none"
+        />
+        <span id="searchScopeBadge" class="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-[#deecf9] text-[#005a9e] text-[10px] font-bold mr-1.5 shrink-0">All Mails</span>
+        <button type="button" id="clearSearchBtn" class="hidden text-xs text-[#605e5c] hover:text-[#201f1e] px-1">✕</button>
+      </div>
+
+      <!-- Outlook Intelligent Search Dropdown (Filters + Instant AI Summary + Top Matches) -->
+      <div id="smartSearchDropdown" class="hidden absolute left-0 right-0 top-9 bg-white border border-[#c8c6c4] rounded-[6px] shadow-2xl z-50 overflow-hidden text-[#201f1e]">
+        <div class="px-3 py-2 bg-[#faf9f8] border-b border-[#edebe9] flex flex-wrap items-center gap-1.5">
+          <span class="text-[10px] font-bold uppercase tracking-wider text-[#605e5c] mr-1">Smart Filters:</span>
+          <button type="button" data-search-token="is:urgent" class="search-token-btn px-2 py-0.5 rounded bg-[#fdf3f4] hover:bg-[#fde7e9] text-[#a4262c] border border-[#f1bbbc] text-[11px] font-semibold">is:urgent</button>
+          <button type="button" data-search-token="has:attachment" class="search-token-btn px-2 py-0.5 rounded bg-[#eff6fc] hover:bg-[#deecf9] text-[#005a9e] border border-[#c7e0f4] text-[11px] font-semibold">has:attachment</button>
+          <button type="button" data-search-token="Kirloskar" class="search-token-btn px-2 py-0.5 rounded bg-white hover:bg-[#f3f2f1] text-[#323130] border border-[#d2d0ce] text-[11px] font-medium">Kirloskar / KFIL</button>
+          <button type="button" data-search-token="Finance" class="search-token-btn px-2 py-0.5 rounded bg-white hover:bg-[#f3f2f1] text-[#323130] border border-[#d2d0ce] text-[11px] font-medium">Finance &amp; Bank</button>
+          <button type="button" data-search-token="Dispatch" class="search-token-btn px-2 py-0.5 rounded bg-white hover:bg-[#f3f2f1] text-[#323130] border border-[#d2d0ce] text-[11px] font-medium">Dispatch / MT</button>
+          <button type="button" data-search-token="is:sent" class="search-token-btn px-2 py-0.5 rounded bg-white hover:bg-[#f3f2f1] text-[#323130] border border-[#d2d0ce] text-[11px] font-medium">is:sent</button>
+        </div>
+        <div id="smartSearchInstantSummary" class="hidden px-3.5 py-2 bg-[#eff6fc] border-b border-[#c7e0f4] text-xs text-[#004578]"></div>
+        <div id="smartSearchResultsPreview" class="max-h-64 overflow-y-auto divide-y divide-[#edebe9]"></div>
+      </div>
+    </div>
+
+    <!-- Right Suite Controls: IST Date Picker, AI Status & Profile Avatar -->
+    <div class="flex items-center gap-2 shrink-0">
+      <div class="hidden sm:flex items-center bg-[#106ebe] border border-white/20 rounded-[4px] px-2 h-7">
+        <span class="text-[10px] font-semibold text-white/80 mr-1.5">IST</span>
+        <input
+          type="date"
+          id="istDateInput"
+          value="2026-11-30"
+          class="text-xs font-medium text-white bg-transparent focus:outline-none cursor-pointer [color-scheme:dark]"
+        />
+      </div>
+
+      <span id="statusIndicator" class="hidden lg:inline-flex items-center gap-1.5 px-2.5 h-7 rounded-[4px] bg-[#106ebe] text-[11px] font-medium text-white">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-300"></span>
+        <span>AI Active</span>
+      </span>
+
+      <div title="Kej Minerals Private Limited (MD & Senior Management)" class="w-7 h-7 rounded-full bg-white text-[#0078d4] font-bold text-xs flex items-center justify-center shrink-0 shadow-2xs">
+        KM
+      </div>
+    </div>
+  </header>
+
+  <!-- 2. Command Ribbon Bar -->
+  <div class="bg-white border-b border-[#edebe9] px-3 sm:px-4 h-10 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button type="button" id="openKejminAiRibbonBtn" class="px-2.5 py-1 rounded-[4px] bg-[#eff6fc] hover:bg-[#deecf9] border border-[#c7e0f4] text-xs font-bold text-[#005a9e] inline-flex items-center gap-1.5 transition">
+        <svg class="w-3.5 h-3.5 text-[#0078d4]" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2L14.8 8.8L22 12L14.8 15.2L12 22L9.2 15.2L2 12L9.2 8.8L12 2Z" />
+        </svg>
+        <span>Ask KEJMIN AI</span>
+      </button>
+
+      <span class="h-4 w-[1px] bg-[#edebe9]"></span>
+
+      <button type="button" id="openQuickPeekBtn" class="outlook-ribbon-btn font-semibold text-[#201f1e]">
+        <svg class="w-3.5 h-3.5 text-[#0078d4]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+        </svg>
+        <span>Quick Peek Report</span>
+      </button>
+
+      <span class="h-4 w-[1px] bg-[#edebe9]"></span>
+
+      <button type="button" id="toggleHighlightCardsBtn" title="Show or collapse Executive Highlight Cards" class="outlook-ribbon-btn font-semibold text-[#605e5c]">
+        <svg id="eyeOpenIcon" class="hidden w-3.5 h-3.5 text-[#0078d4]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+        </svg>
+        <svg id="eyeClosedIcon" class="w-3.5 h-3.5 text-[#605e5c]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="hidden md:flex items-center gap-3 text-[11px] text-[#605e5c] shrink-0">
+      <span id="istDateSubtitle">Monday, 30 November 2026 (IST)</span>
+      <span class="px-2 py-0.5 rounded bg-[#eff6fc] text-[#005a9e] font-semibold">Finance Vault: 100% Kept</span>
+    </div>
+  </div>
+
+  <!-- 3. Collapsible Executive Briefing & Visual KPI Strip -->
+  <section id="executiveBriefStrip" class="bg-[#f7f6f5] border-b border-[#e6e4e2] px-3 sm:px-4 py-3.5 shrink-0">
+    <div id="kpiSummaryRow" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="fluent-card kpi-card px-4 py-3">
+        <div class="flex items-center justify-between text-[11px] text-[#605e5c] font-semibold">
+          <span class="flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#0078d4]"></span>
+            <span>Important Executive Mails</span>
+          </span>
+          <span class="px-2 py-0.5 rounded-full bg-[#deecf9] text-[#005a9e] text-[10px] font-semibold">MD &amp; HODs</span>
+        </div>
+        <div class="mt-1.5 flex items-baseline justify-between">
+          <span id="metricImportantMails" class="text-2xl font-bold tracking-tight text-[#201f1e]">14</span>
+          <span id="metricDecisionsBadge" class="text-[11px] font-semibold text-[#a4262c] bg-[#fdf3f4] border border-[#f8d7da] px-2 py-0.5 rounded-full">4 Urgent</span>
+        </div>
+        <div class="text-[11px] text-[#605e5c] truncate mt-1">Priority dispatch, plant &amp; approval items</div>
+      </div>
+
+      <div class="fluent-card kpi-card px-4 py-3">
+        <div class="flex items-center justify-between text-[11px] text-[#605e5c] font-semibold">
+          <span class="flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#106ebe]"></span>
+            <span>Finance Vault (All Kept)</span>
+          </span>
+          <span class="px-2 py-0.5 rounded-full bg-[#eff6fc] text-[#0078d4] text-[10px] font-semibold">Never Filtered</span>
+        </div>
+        <div class="mt-1.5 flex items-baseline justify-between">
+          <span id="metricFinanceCount" class="text-2xl font-bold tracking-tight text-[#0078d4]">5</span>
+          <span class="text-[11px] font-semibold text-[#005a9e] bg-[#f3f9fd] px-2 py-0.5 rounded-full">Inv • Tally • PO</span>
+        </div>
+        <div class="text-[11px] text-[#605e5c] truncate mt-1">All invoices, bank, PO &amp; Tally mails retained</div>
+      </div>
+
+      <div class="fluent-card kpi-card px-4 py-3">
+        <div class="flex items-center justify-between text-[11px] text-[#605e5c] font-semibold">
+          <span class="flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#107c10]"></span>
+            <span>Outward / Inward Tonnage</span>
+          </span>
+          <span class="px-2 py-0.5 rounded-full bg-[#dff6dd] text-[#107c10] text-[10px] font-semibold">2,637.8 MT</span>
+        </div>
+        <div class="mt-1.5 flex items-baseline justify-between">
+          <span id="metricTonnage" class="text-lg font-bold tracking-tight text-[#201f1e]">637.8 Out / 2,000 In</span>
+        </div>
+        <div class="text-[11px] text-[#605e5c] truncate mt-1">19 Veh Kirloskar • NMDC Lot LN 19/1546</div>
+      </div>
+
+      <div class="fluent-card kpi-card px-4 py-3">
+        <div class="flex items-center justify-between text-[11px] text-[#605e5c] font-semibold">
+          <span class="flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#d83b01]"></span>
+            <span>Junk / AI Filtered Spam</span>
+          </span>
+          <span class="px-2 py-0.5 rounded-full bg-[#fff4ce] text-[#8a6d3b] text-[10px] font-semibold">Auto-Isolated</span>
+        </div>
+        <div class="mt-1.5 flex items-baseline justify-between">
+          <span id="metricSpamCount" class="text-2xl font-bold tracking-tight text-[#986f0b]">2</span>
+          <span class="text-[11px] text-[#605e5c]">Promo &amp; Noise</span>
+        </div>
+        <div class="text-[11px] text-[#605e5c] truncate mt-1">Vendor pitches &amp; newsletters moved to Junk</div>
+      </div>
+    </div>
+
+    <!-- High-Impact Executive Cards Row (Deals/Purchase, Finance & Bank Alerts, Dispatch & Operations) -->
+    <div id="executiveHighlightCardsRow" class="hidden grid grid-cols-1 lg:grid-cols-3 gap-3 mt-3 transition-all duration-200">
+      <div class="fluent-card px-4 py-3.5 flex flex-col justify-between">
+        <div class="flex items-center justify-between mb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#107c10] ring-4 ring-[#dff6dd]"></span>
+            <span class="text-xs font-bold text-[#201f1e]">Key Deals, RFPs &amp; Purchase</span>
+          </div>
+          <span id="dealsCountBadge" class="text-[10px] font-semibold text-[#107c10] bg-[#dff6dd] px-2.5 py-0.5 rounded-full">Live Deals</span>
+        </div>
+        <div id="dealsCardList" class="w-full space-y-2"></div>
+      </div>
+
+      <div class="fluent-card px-4 py-3.5 flex flex-col justify-between">
+        <div class="flex items-center justify-between mb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#0078d4] ring-4 ring-[#deecf9]"></span>
+            <span class="text-xs font-bold text-[#201f1e]">Finance, Invoices &amp; Bank Advices</span>
+          </div>
+          <span id="financeCardBadge" class="text-[10px] font-semibold text-[#0078d4] bg-[#eff6fc] px-2.5 py-0.5 rounded-full">100% Kept</span>
+        </div>
+        <div id="financeCardList" class="w-full space-y-2"></div>
+      </div>
+
+      <div class="fluent-card px-4 py-3.5 flex flex-col justify-between">
+        <div class="flex items-center justify-between mb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#a4262c] ring-4 ring-[#fdf3f4]"></span>
+            <span class="text-xs font-bold text-[#201f1e]">Critical Actions &amp; Tonnage</span>
+          </div>
+        </div>
+        <div id="criticalCardList" class="w-full space-y-2"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Authentic 3-Pane Outlook Workspace (Folder Pane | Message List | Reading Pane) -->
+  <div class="flex-1 flex min-h-0 overflow-hidden">
+
+    <!-- PANE A: Outlook Left Folder Navigation Pane -->
+    <aside id="outlookFolderPane" class="w-56 bg-[#f3f2f1] border-r border-[#edebe9] flex flex-col justify-between shrink-0 overflow-y-auto select-none">
+      <div class="p-2 space-y-3">
+        <!-- Favorites / Smart Views -->
+        <div>
+          <div class="px-2 py-1 text-[11px] font-semibold text-[#605e5c] uppercase tracking-wider">Favorites</div>
+          <nav id="favoritesNavList" class="space-y-0.5 mt-0.5">
+            <!-- Important Executive & Finance Vault injected here -->
+          </nav>
+        </div>
+
+        <!-- KMPL Folders -->
+        <div>
+          <div class="px-2 py-1 text-[11px] font-semibold text-[#605e5c] uppercase tracking-wider">KMPL Folders</div>
+          <nav id="foldersNavList" class="space-y-0.5 mt-0.5">
+            <!-- Department folders + Junk / Spam injected here -->
+          </nav>
+        </div>
+      </div>
+
+      <div class="p-3 border-t border-[#edebe9] text-[11px] text-[#605e5c] space-y-1">
+        <div class="font-semibold text-[#323130]">Kej Minerals Pvt Ltd</div>
+        <div class="truncate">RTDB: /daily_mail_updates/<span id="footerDateLabel">2026-11-30</span></div>
+      </div>
+    </aside>
+
+    <!-- PANE B: Outlook Message List Pane -->
+    <section class="w-full md:w-[390px] lg:w-[430px] bg-white border-r border-[#edebe9] flex flex-col min-h-0 shrink-0">
+      <!-- Folder Title & Focused / Filter Subheader -->
+      <div class="px-3.5 py-2.5 border-b border-[#edebe9] bg-white shrink-0">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <h2 id="currentFolderTitle" class="text-[15px] font-bold text-[#201f1e]">Important Executive</h2>
+            <span id="currentFolderBadge" class="text-xs font-semibold text-[#0078d4]">14</span>
+          </div>
+          <div class="flex items-center gap-1">
+            <button type="button" id="filterAllBtn" class="px-2 py-0.5 rounded text-[11px] font-semibold bg-[#deecf9] text-[#005a9e]">All</button>
+            <button type="button" id="filterUrgentBtn" class="px-2 py-0.5 rounded text-[11px] font-medium text-[#605e5c] hover:bg-[#f3f2f1]">Urgent Only</button>
+          </div>
+        </div>
+        <p id="bucketDescription" class="text-[11px] text-[#605e5c] mt-1 truncate">
+          AI-verified executive, operational &amp; finance mails (spam isolated).
+        </p>
+      </div>
+
+      <!-- Scrollable Outlook Message Feed -->
+      <div id="outlookMessageList" class="flex-1 overflow-y-auto divide-y divide-[#edebe9]">
+        <!-- Message items injected here -->
+      </div>
+    </section>
+
+    <!-- PANE C: Outlook Right Reading Pane -->
+    <section id="outlookReadingPane" class="hidden md:flex flex-1 bg-[#faf9f8] flex-col min-w-0 min-h-0 overflow-hidden">
+      <!-- Reading pane content injected dynamically when a mail is selected -->
+    </section>
+
+  </div>
+
+  <!-- Windows-Style Bottom Taskbar Dock (for popped-out multi-window reading) -->
+  <div id="windowTaskbar" class="hidden fixed bottom-0 inset-x-0 z-50 bg-[#f3f2f1]/95 backdrop-blur border-t border-[#d2d0ce] px-3 h-10 flex items-center justify-between gap-3">
+    <div class="flex items-center gap-1.5 overflow-x-auto py-1 flex-1 min-w-0" id="taskbarTabsList"></div>
+    <div class="flex items-center gap-1.5 shrink-0 pl-2 border-l border-[#d2d0ce]">
+      <button type="button" id="tileWindowsBtn" class="px-2.5 py-1 rounded bg-white border border-[#d2d0ce] hover:bg-[#edebe9] text-[11px] font-semibold text-[#323130]">
+        Tile Windows
+      </button>
+      <button type="button" id="minimizeAllBtn" class="px-2.5 py-1 rounded bg-white border border-[#d2d0ce] hover:bg-[#edebe9] text-[11px] font-semibold text-[#323130]">
+        Minimize All
+      </button>
+    </div>
+  </div>
+
+  <!-- MD Quick Peek Executive Text Report Modal -->
+  <div id="quickPeekModal" class="hidden fixed inset-0 z-[120] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5">
+    <div class="bg-white border border-[#c8c6c4] rounded-[6px] shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[88vh]">
+      <!-- Outlook Modal Header -->
+      <div class="bg-[#0078d4] text-white px-4 h-10 flex items-center justify-between shrink-0">
+        <div class="flex items-center gap-2">
+          <span class="inline-flex items-center justify-center w-4 h-4 rounded-sm bg-white text-[#0078d4] text-[10px] font-extrabold">O</span>
+          <span class="text-xs font-semibold tracking-wide">KEJ MINERALS PRIVATE LIMITED — MD &amp; Senior Management Daily Brief</span>
+        </div>
+        <button type="button" id="closeQuickPeekBtn" class="w-7 h-7 inline-flex items-center justify-center rounded hover:bg-[#e81123] text-white text-xs transition" aria-label="Close">✕</button>
+      </div>
+
+      <!-- Modal Toolbar -->
+      <div class="px-5 py-2.5 bg-[#f3f2f1] border-b border-[#edebe9] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2">
+          <span id="quickPeekMeta" class="text-xs font-semibold text-[#323130]">Executive Briefing • Clean Operational &amp; Financial Digest</span>
+        </div>
+        <button type="button" id="copyQuickPeekBtn" class="px-3 py-1.5 rounded bg-[#0078d4] hover:bg-[#106ebe] text-white text-xs font-semibold transition inline-flex items-center gap-1.5 shadow-2xs">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2" />
+          </svg>
+          <span>Copy Executive Summary</span>
+        </button>
+      </div>
+
+      <!-- Styled Management Briefing Document Body -->
+      <div id="quickPeekFormattedBody" class="p-5 sm:p-6 overflow-y-auto bg-[#faf9f8] space-y-4">
+        <!-- Structured executive cards rendered dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- KEJMIN Personal Intelligence AI Drawer (Ask Questions & Analyze Pasted Mail / Text) -->
+  <aside id="kejminAiDrawer" class="hidden fixed inset-y-0 right-0 z-[130] w-full sm:w-[460px] md:w-[500px] bg-white border-l border-[#c8c6c4] shadow-2xl flex flex-col">
+    <!-- Top KEJMIN AI Bar -->
+    <div class="bg-[#0078d4] text-white px-4 h-12 flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-2.5">
+        <div class="w-7 h-7 rounded bg-white text-[#0078d4] flex items-center justify-center font-extrabold text-xs shadow-2xs">
+          <svg class="w-4 h-4 text-[#0078d4]" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L14.8 8.8L22 12L14.8 15.2L12 22L9.2 15.2L2 12L9.2 8.8L12 2Z" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-sm font-extrabold tracking-wide">KEJMIN AI</span>
+            <span class="px-1.5 py-0.2 rounded bg-white/20 text-[9px] font-bold uppercase">Personal Intelligence</span>
+          </div>
+          <div class="text-[10px] text-white/85">Ask any question across KMPL mails or paste text to extract updates</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1">
+        <button type="button" id="clearKejminChatBtn" title="Clear conversation" class="px-2 py-1 rounded hover:bg-[#106ebe] text-[11px] font-medium text-white/90">Clear</button>
+        <button type="button" id="closeKejminAiBtn" title="Close KEJMIN AI" class="w-7 h-7 inline-flex items-center justify-center rounded hover:bg-[#e81123] text-white text-xs transition">✕</button>
+      </div>
+    </div>
+
+    <!-- Mode Switcher: Ask Across All Mails vs. Paste Mail / Text to Analyze -->
+    <div class="px-4 py-2 bg-[#f3f2f1] border-b border-[#edebe9] flex items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-1">
+        <button type="button" id="aiModeAskBtn" class="px-2.5 py-1 rounded text-xs font-semibold bg-[#0078d4] text-white">
+          Ask Mail Intelligence
+        </button>
+        <button type="button" id="aiModePasteBtn" class="px-2.5 py-1 rounded text-xs font-semibold text-[#323130] hover:bg-[#e1dfdd]">
+          Analyze Pasted Mail / Text
+        </button>
+      </div>
+      <span id="aiIndexedCountBadge" class="text-[10px] font-semibold text-[#005a9e] bg-[#deecf9] px-2 py-0.5 rounded">0 Mails Indexed</span>
+    </div>
+
+    <!-- Quick Executive Prompt Chips -->
+    <div id="aiQuickChipsBar" class="px-4 py-2 bg-[#faf9f8] border-b border-[#edebe9] flex items-center gap-1.5 overflow-x-auto shrink-0">
+      <button type="button" data-ai-prompt="Give me today's complete executive update for MD" class="ai-chip px-2.5 py-1 rounded-full bg-white border border-[#d2d0ce] hover:border-[#0078d4] hover:text-[#0078d4] text-[11px] font-medium text-[#323130] whitespace-nowrap">
+        Today's MD Update
+      </button>
+      <button type="button" data-ai-prompt="What is the Kirloskar invoice, PO & dispatch status?" class="ai-chip px-2.5 py-1 rounded-full bg-white border border-[#d2d0ce] hover:border-[#0078d4] hover:text-[#0078d4] text-[11px] font-medium text-[#323130] whitespace-nowrap">
+        Kirloskar Status
+      </button>
+      <button type="button" data-ai-prompt="Summarize all Finance, Bank alerts & pending payments" class="ai-chip px-2.5 py-1 rounded-full bg-white border border-[#d2d0ce] hover:border-[#0078d4] hover:text-[#0078d4] text-[11px] font-medium text-[#323130] whitespace-nowrap">
+        Finance &amp; Bank
+      </button>
+      <button type="button" data-ai-prompt="What urgent actions or approvals need immediate attention?" class="ai-chip px-2.5 py-1 rounded-full bg-white border border-[#d2d0ce] hover:border-[#0078d4] hover:text-[#0078d4] text-[11px] font-medium text-[#323130] whitespace-nowrap">
+        Urgent Actions
+      </button>
+      <button type="button" data-ai-prompt="Show what mails were sent by KMPL today" class="ai-chip px-2.5 py-1 rounded-full bg-white border border-[#d2d0ce] hover:border-[#0078d4] hover:text-[#0078d4] text-[11px] font-medium text-[#323130] whitespace-nowrap">
+        Sent Mails
+      </button>
+    </div>
+
+    <!-- Conversation Feed -->
+    <div id="kejminChatFeed" class="flex-1 overflow-y-auto p-4 space-y-3 bg-[#faf9f8]">
+      <!-- AI responses & user questions rendered here -->
+    </div>
+
+    <!-- Input Box (Supports Questions OR Pasted Mail Data / Raw Text) -->
+    <div class="p-3 bg-white border-t border-[#edebe9] shrink-0">
+      <div class="border border-[#c8c6c4] focus-within:border-[#0078d4] rounded-[4px] bg-white overflow-hidden">
+        <textarea
+          id="kejminAiInput"
+          rows="3"
+          placeholder="Ask KEJMIN AI anything (e.g., 'Any update on Jai Raj Ispat or RNJP demurrage?') OR paste raw email text / dispatch data here to extract key updates..."
+          class="w-full px-3 py-2 text-xs text-[#201f1e] placeholder-[#605e5c] focus:outline-none resize-none"
+        ></textarea>
+        <div class="px-2.5 py-1.5 bg-[#faf9f8] border-t border-[#edebe9] flex items-center justify-between gap-2">
+          <span id="aiInputHint" class="text-[10px] text-[#605e5c]">Searches all KMPL mails + extracts pasted text</span>
+          <button type="button" id="sendKejminAiBtn" class="px-3 py-1 rounded bg-[#0078d4] hover:bg-[#106ebe] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition">
+            <span>Ask KEJMIN</span>
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <script>
+    const FIREBASE_DB_URL = 'https://gen-lang-client-0706998063-default-rtdb.firebaseio.com';
+    const FIREBASE_SECRET = 'tYDWdJPdZphKVCYfWFjpzYxhJiaauDhwSVXYv9be';
+
+    const state = {
+      selectedDate: '2026-11-30',
+      activeFolder: 'important', // 'all' | 'important' | 'finance' | 'sent' | 'Operations' | 'Dispatch' | 'Lab/Quality' | 'HR' | 'General' | 'spam'
+      onlyUrgent: false,
+      searchQuery: '',
+      items: [],
+      selectedItemId: null,
+      openWindows: [],
+      topZ: 60,
+      recentSearches: JSON.parse(localStorage.getItem('kmpl_recent_searches') || '[]')
+    };
+
+    function saveRecentSearch(term) {
+      const clean = (term || '').trim();
+      if (!clean || clean.length < 2) return;
+      state.recentSearches = [clean, ...state.recentSearches.filter(t => t.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+      try {
+        localStorage.setItem('kmpl_recent_searches', JSON.stringify(state.recentSearches));
+      } catch (_) {}
+    }
+
+    function removeRecentSearch(term) {
+      state.recentSearches = state.recentSearches.filter(t => t !== term);
+      try {
+        localStorage.setItem('kmpl_recent_searches', JSON.stringify(state.recentSearches));
+      } catch (_) {}
+      updateSmartSearchDropdown();
+    }
+
+    const FALLBACK_UPDATES = [
+      {
+        id: 'kmpl-1',
+        direction: 'inbound',
+        senderName: 'Manasranjan Dash (KFIL)',
+        senderEmail: 'manasranjan.dash@kirloskar.com',
+        subject: 'Fwd: KIRLOSKAR KOPPAL PLANT -Tax Invoice 26-27/0523 DTD 28.11.2026',
+        receivedAt: '2026-11-30T10:23:00+05:30',
+        department: 'Finance',
+        urgent: true,
+        spam: false,
+        refMetric: 'Invoice 26-27/0523',
+        summary: 'KFIL Koppal Plant requested PO-wise supplied quantity, balance quantity, and payment ledger to release payment.',
+        actionRequired: 'Send PO-wise supply & payment statement to KFIL',
+        attachments: ['Tax_Invoice_26-27_0523.pdf', 'KFIL_PO_Ledger.xlsx'],
+        rawBody: 'MR MOHAN GUPTA Please send PO-wise supplied quantity and balance to supply quantity along with payment made. SO THAT WE WILL ARRNGE THE PAYMENTS ACCORDINGLY.\n\nRef: KIRLOSKAR KOPPAL PLANT - Tax Invoice 26-27/0523 DTD 28.11.2026.'
+      },
+      {
+        id: 'kmpl-2',
+        direction: 'inbound',
+        senderName: 'kej factory',
+        senderEmail: 'kejminfactory@gmail.com',
+        subject: 'DAILY OUTWARD ANNEXTURE ON: 29.11.2026',
+        receivedAt: '2026-11-30T03:34:00+05:30',
+        department: 'Dispatch',
+        urgent: false,
+        spam: false,
+        refMetric: '637.790 MT • 19 Veh',
+        summary: 'Kirloskar (B000117) Lumps dispatched: 19 vehicles totaling 637.790 MT; Fines (B000115) 15 vehicles totaling 532.570 MT.',
+        actionRequired: 'Logged for review',
+        attachments: ['Daily_Outward_Annexure_29112026.xlsx'],
+        rawBody: '*Dear Sir,*\n\n*TODAY\'S DISPATCH DETAILS*\n*1. * *KIRLOSKAR* *(B000117) LUMPS* *19* VEH 637.790 MT\n*2. * *KIRLOSKAR* *(B000115) FINES* 15 VEH 532.570 MT\n\n*TOTAL 34 VEHICLES 1170.360 MT*'
+      },
+      {
+        id: 'kmpl-3',
+        direction: 'inbound',
+        senderName: 'kej factory',
+        senderEmail: 'kejminfactory@gmail.com',
+        subject: 'DAILY INWARD ANNEXURE NMDC"B" BLOCK MINES LOT NO - LN 19/1546',
+        receivedAt: '2026-11-30T07:30:00+05:30',
+        department: 'Operations',
+        urgent: true,
+        spam: false,
+        refMetric: '2000.000 MT • LN 19/1546',
+        summary: 'Inward stock allotment from NMDC "B" Block Mines Lot LN 19/1546 (2627744B000746) recorded at 2,000.000 MT.',
+        actionRequired: 'Verify weighbridge & inward lot reconciliation',
+        attachments: ['Inward_Annexure_NMDC_LN19_1546.pdf'],
+        rawBody: 'Dear Sir, Please find the attached file of DAILY INWARD ANNEXURE NMDC"B" BLOCK MINES LOT NO - LN 19/1546\n*1. NMDC "B" BLOCK MINES - 2627744B000746 - 2000.000 MT*'
+      },
+      {
+        id: 'kmpl-4',
+        direction: 'inbound',
+        senderName: 'Basati Jaya Krishna - Jai Raj Ispat Limited',
+        senderEmail: 'rm.purchase@jairajispat.com',
+        subject: 'RE: KEJ Minerals further Dispatches Clarence. - Reg',
+        receivedAt: '2026-11-30T10:53:00+05:30',
+        department: 'Dispatch',
+        urgent: true,
+        spam: false,
+        refMetric: '500 MT Urgent',
+        summary: 'Jai Raj Ispat requested immediate resumption of dispatches after a 1-week pause and urged truck deployment today.',
+        actionRequired: 'Deploy trucks immediately for Jai Raj Ispat',
+        attachments: [],
+        rawBody: 'Dear Sir, We hereby request you to kindly start dispatches from today immediately. There have been no dispatches from the last one week. Please deploy trucks from today.'
+      },
+      {
+        id: 'kmpl-5',
+        direction: 'inbound',
+        senderName: 'Sourabh Malvankar',
+        senderEmail: 'Sourabh.Malvankar@vedanta.co.in',
+        subject: 'Event RFP for Iron Ore Lumps for Dec-Jan is now in Pending Selection',
+        receivedAt: '2026-11-30T06:10:00+05:30',
+        department: 'General',
+        urgent: false,
+        spam: false,
+        refMetric: 'Ariba Doc 6010491066',
+        summary: 'Sesa Goa Iron Ore Ariba RFP (Doc6010491066) for Dec-Jan Iron Ore Lumps closed bidding and moved to Pending Selection.',
+        actionRequired: 'Track Ariba selection status with Vedanta team',
+        attachments: [],
+        rawBody: 'Thank you for participating in the Ariba event Doc6010491066 RFP for Iron Ore Lumps for Dec-Jan. The event RFP for Iron Ore Lumps for Dec-Jan is now in Pending Selection and is no longer accepting responses.'
+      },
+      {
+        id: 'kmpl-6',
+        direction: 'inbound',
+        senderName: 'HDFC Bank InstaAlerts',
+        senderEmail: 'alerts@hdfcbank.net',
+        subject: 'HDFC Bank Corporate Payment & RTGS Credit Advice',
+        receivedAt: '2026-11-30T09:15:00+05:30',
+        department: 'Finance',
+        urgent: false,
+        spam: false,
+        refMetric: 'Ref 2150389467',
+        summary: 'Corporate netbanking payment advice generated for Reference No 2150389467; verify against daily Tally ledger.',
+        actionRequired: 'Reconcile bank advice in Tally',
+        attachments: ['Payment_Advice_2150389467.pdf'],
+        rawBody: 'Madam, payment advice for Reference No 2150389467 has been processed via HDFC Corporate NetBanking. Please reconcile with supplier ledger.'
+      },
+      {
+        id: 'kmpl-7',
+        direction: 'inbound',
+        senderName: 'kej factory',
+        senderEmail: 'kejminfactory@gmail.com',
+        subject: 'Daily Tally backup Dated: 29.11.2026',
+        receivedAt: '2026-11-30T03:43:00+05:30',
+        department: 'Finance',
+        urgent: false,
+        spam: false,
+        refMetric: 'Tally 29.11.2026',
+        summary: 'Daily accounting Tally backup archive for 29.11.2026 submitted for finance records.',
+        actionRequired: 'Archive verified',
+        attachments: ['Tally_Backup_29112026.zip'],
+        rawBody: 'Dear Sir, Please find herewith attached File of Daily Tally backup Dated: 29.11.2026.'
+      },
+      {
+        id: 'kmpl-8',
+        direction: 'inbound',
+        senderName: 'Notification Irbdportal',
+        senderEmail: 'notification.irbdportal@cris.org.in',
+        subject: 'Indian Railways - Intimation of Demurrage Charges at RNJP',
+        receivedAt: '2026-11-30T11:40:00+05:30',
+        department: 'General',
+        urgent: true,
+        spam: false,
+        refMetric: 'RNJP Demurrage',
+        summary: 'Indian Railways IRBD portal issued intimation of demurrage charges at RNJP siding.',
+        actionRequired: 'Review RNJP rake unloading time & demurrage waiver',
+        attachments: ['RNJP_Demurrage_Notice.pdf'],
+        rawBody: 'Indian Railways - Intimation of Demurrage Charges at RNJP siding. Please check rake placement and release timings.'
+      },
+      {
+        id: 'kmpl-9',
+        direction: 'inbound',
+        senderName: 'GM KEJMIN',
+        senderEmail: 'gm.kejmin@gmail.com',
+        subject: 'SEC SCR PRODN REPORT NOV 2026',
+        receivedAt: '2026-11-30T10:34:00+05:30',
+        department: 'Lab/Quality',
+        urgent: true,
+        spam: false,
+        refMetric: 'SKME 13 Feed/Grade',
+        summary: 'November 2026 secondary screening plant production, feed grade, +3mm recovery, and shortfall log submitted.',
+        actionRequired: 'Review feed grade & recovery shortfall with plant head',
+        attachments: ['SEC_SCR_PRODN_NOV2026.xlsx'],
+        rawBody: 'MONTH Nov-26 SEC SCR/SCR SKME 13 F Date Target feed Target Tph Feed Grade Cl fines, +3mm Recovery Grade Filter Conc Recovery Grade Whrs Tph Shortfall Remarks Tailings Recovery Grade.'
+      },
+      {
+        id: 'kmpl-10',
+        direction: 'inbound',
+        senderName: 'Divya K',
+        senderEmail: 'DivyaK@geaspl.co.in',
+        subject: 'Re: Subject: Request for TOD Consumption Details',
+        receivedAt: '2026-11-30T10:45:00+05:30',
+        department: 'HR',
+        urgent: true,
+        spam: false,
+        refMetric: 'GEOA vs BESCOM',
+        summary: 'Revised power tariff landed sheet comparing GEOA vs BESCOM wind/TOD consumption shared for confirmation.',
+        actionRequired: 'Confirm revised tariff landed sheet at the earliest',
+        attachments: ['GEOA_vs_BESCOM_TOD_Landed_Sheet.xlsx'],
+        rawBody: 'Dear Sir, Please find the revised tariff landed sheet and confirm at the earliest. Landed calculation as discussed for GEOA (Industry) Note on the Proposal: Comparison on Bescom vs Wind Details BESCOM Wind.'
+      },
+      {
+        id: 'kmpl-11',
+        direction: 'sent',
+        senderName: 'Kej Minerals (Sent)',
+        senderEmail: 'kejminfactory@gmail.com',
+        subject: 'Sent: KIRLOSKAR (L & F) TAX INVOICE Dt: 29.11.2026',
+        receivedAt: '2026-11-30T03:42:00+05:30',
+        department: 'Finance',
+        urgent: false,
+        spam: false,
+        refMetric: 'Tax Invoice 29.11',
+        summary: 'Outgoing tax invoice and weighbridge annexure dispatched to Kirloskar Ferrous Industries Ltd.',
+        actionRequired: 'Sent to party',
+        attachments: ['KFIL_Tax_Invoice_29112026.pdf'],
+        rawBody: 'Dear Sir, PFA Tax Invoice and dispatch annexure for Kirloskar Lumps & Fines dated 29.11.2026.\n\nThanks & Regards,\nKEJ MINERALS PRIVATE LIMITED'
+      },
+      {
+        id: 'kmpl-12',
+        direction: 'sent',
+        senderName: 'Kej Minerals (Sent)',
+        senderEmail: 'kejminfactory@gmail.com',
+        subject: 'Sent: RFID REPORT Dt: 29.11.2026',
+        receivedAt: '2026-11-30T03:34:00+05:30',
+        department: 'Dispatch',
+        urgent: false,
+        spam: false,
+        refMetric: 'RFID Report 29.11',
+        summary: 'Daily plant gate RFID vehicle movement report sent to management and dispatch team.',
+        actionRequired: 'Sent to management',
+        attachments: ['RFID_Report_29112026.xlsx'],
+        rawBody: 'Dear Sir, PFA Daily RFID Vehicle Movement Report dated 29.11.2026.\n\nThanks & Regards,\nPRASHANTH • KEJ MINERALS PRIVATE LIMITED'
+      },
+      {
+        id: 'kmpl-13',
+        direction: 'inbound',
+        senderName: 'Vanel Tech',
+        senderEmail: 'bittu@vanel.tech',
+        subject: 'Vanel Tech - Your Partner for Industrial Springs & Precision Components',
+        receivedAt: '2026-11-30T10:52:00+05:30',
+        department: 'General',
+        urgent: false,
+        spam: true,
+        refMetric: 'Promo Catalog',
+        summary: 'Unsolicited vendor marketing brochure for industrial springs and OEM components.',
+        actionRequired: 'Auto-isolated to Junk / Spam',
+        attachments: [],
+        rawBody: 'Vanel Tech - Your Partner for Industrial Springs & Precision Components. Vanel Tech since 1925 Your complete provider of industrial solutions...'
+      }
+    ];
+
+    // DOM References
+    const searchInput = document.getElementById('searchInput');
+    const clearSearchBtn = document.getElementById('clearSearchBtn');
+    const searchScopeBadge = document.getElementById('searchScopeBadge');
+    const smartSearchDropdown = document.getElementById('smartSearchDropdown');
+    const smartSearchInstantSummary = document.getElementById('smartSearchInstantSummary');
+    const smartSearchResultsPreview = document.getElementById('smartSearchResultsPreview');
+    const istDateInput = document.getElementById('istDateInput');
+    const istDateSubtitle = document.getElementById('istDateSubtitle');
+    const footerDateLabel = document.getElementById('footerDateLabel');
+    const statusIndicator = document.getElementById('statusIndicator');
+    const favoritesNavList = document.getElementById('favoritesNavList');
+    const foldersNavList = document.getElementById('foldersNavList');
+    const currentFolderTitle = document.getElementById('currentFolderTitle');
+    const currentFolderBadge = document.getElementById('currentFolderBadge');
+    const bucketDescription = document.getElementById('bucketDescription');
+    const outlookMessageList = document.getElementById('outlookMessageList');
+    const outlookReadingPane = document.getElementById('outlookReadingPane');
+    const mailWindowsLayer = document.getElementById('mailWindowsLayer');
+    const windowTaskbar = document.getElementById('windowTaskbar');
+    const taskbarTabsList = document.getElementById('taskbarTabsList');
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showToast(msg, isWarn = false) {
+      const banner = document.getElementById('toastBanner');
+      const text = document.getElementById('toastMessage');
+      const dot = document.getElementById('toastDot');
+      if (!banner || !text) return;
+      text.textContent = msg;
+      dot.className = 'w-2 h-2 rounded-full ' + (isWarn ? 'bg-amber-400' : 'bg-emerald-400');
+      banner.classList.remove('hidden');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => banner.classList.add('hidden'), 2400);
+    }
+
+    function copyTextToClipboard(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Copied to clipboard');
+      } catch (_) {
+        showToast('Unable to copy text', true);
+      }
+      document.body.removeChild(ta);
+    }
+
+    function formatTimeIST(iso) {
+      try {
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return 'Today';
+        return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
+      } catch (_) {
+        return 'Today';
+      }
+    }
+
+    function formatFullDateIST(dateStr) {
+      try {
+        const d = new Date(dateStr + 'T10:00:00+05:30');
+        return d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' }) + ' (IST)';
+      } catch (_) {
+        return dateStr + ' (IST)';
+      }
+    }
+
+    function classifyRecord(key, raw) {
+      const senderRaw = raw.sender || raw.senderName || 'Unknown Sender';
+      const emailMatch = senderRaw.match(/<([^>]+)>/);
+      const senderEmail = raw.senderEmail || (emailMatch ? emailMatch[1] : senderRaw);
+      const senderName = raw.senderName || senderRaw.replace(/<[^>]+>/g, '').replace(/"/g, '').trim() || senderEmail;
+      const subject = raw.subject || '(No Subject)';
+      const body = raw.bodySnippet || raw.rawBody || raw.summary || '';
+      const combined = (senderName + ' ' + senderEmail + ' ' + subject + ' ' + body).toLowerCase();
+
+      const isSent = raw.direction === 'sent' ||
+        raw.folder === 'sent' ||
+        /^sent:/i.test(subject) ||
+        senderEmail.toLowerCase().includes('kejminfactory@gmail.com') && /sent:|pfa|thanks & regards/i.test(subject + ' ' + body.slice(0, 120));
+
+      const isFinance = raw.category === 'Finance' ||
+        /invoice|tally|payment|hdfc|netbanking|rtgs|neft|utr|ledger|po-wise|po recon|gst|billing|bank|advice|rfid/.test(combined);
+
+      const isSpam = !isFinance && !isSent && (
+        raw.spam === true ||
+        /vanel tech|unsubscribe|newsletter|webinar|cii connect|promo|special offer|otp|login alert|doubtbuddy/.test(combined)
+      );
+
+      let department = raw.category || raw.department || 'General';
+      if (isFinance) department = 'Finance';
+      else if (/dispatch|outward|vehicle|veh|truck|rake|kirloskar|jai raj/.test(combined)) department = 'Dispatch';
+      else if (/inward|nmdc|stock|mines|tender|plant/.test(combined)) department = 'Operations';
+      else if (/lab|quality|grade|fines|scr|prodn|recovery|fe/.test(combined)) department = 'Lab/Quality';
+      else if (/hr|tariff|bescom|geoa|tod|leave|salary/.test(combined)) department = 'HR';
+
+      const urgent = raw.priority === 'High' || raw.urgent === true ||
+        /urgent|immediately|demurrage|confirm at the earliest|shortfall|pending|payment|po-wise/.test(combined);
+
+      const mtMatch = (subject + ' ' + body).match(/(\d+(?:\.\d+)?)\s*mt/i);
+      const invMatch = (subject + ' ' + body).match(/(?:invoice|inv|doc|lot|ref)[\s:#-]*([a-z0-9\/-]{4,18})/i);
+      const refMetric = raw.refMetric || (mtMatch ? mtMatch[1] + ' MT' : (invMatch ? invMatch[1] : (isSpam ? 'Promo / Noise' : 'Update Logged')));
+
+      const cleanSummary = raw.summary || body.replace(/\s+/g, ' ').replace(/https?:\/\/\S+/g, '').trim().slice(0, 175) + (body.length > 175 ? '...' : '');
+
+      return {
+        id: key,
+        direction: isSent ? 'sent' : 'inbound',
+        senderName,
+        senderEmail,
+        subject,
+        receivedAt: raw.receivedAt || new Date().toISOString(),
+        department,
+        urgent,
+        spam: isSpam,
+        refMetric,
+        summary: cleanSummary,
+        actionRequired: raw.actionRequired || raw.action_required || (urgent ? 'Review & confirm with HOD' : (isSent ? 'Sent to recipient' : 'Logged for review')),
+        attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+        rawBody: body || cleanSummary
+      };
+    }
+
+    async function fetchDailyUpdates(dateStr) {
+      state.selectedDate = dateStr;
+      istDateSubtitle.textContent = formatFullDateIST(dateStr);
+      footerDateLabel.textContent = dateStr;
+
+      try {
+        const url = `${FIREBASE_DB_URL}/daily_mail_updates/${dateStr}.json?auth=${encodeURIComponent(FIREBASE_SECRET)}`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (data && typeof data === 'object' && Object.keys(data).length > 0) {
+          state.items = Object.entries(data).map(([k, v]) => classifyRecord(k, v));
+          if (statusIndicator) {
+            statusIndicator.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-300"></span><span>Live RTDB (${state.items.length})</span>`;
+          }
+        } else {
+          state.items = FALLBACK_UPDATES.map(item => ({ ...item }));
+          if (statusIndicator) {
+            statusIndicator.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-300"></span><span>Demo Brief (${state.items.length})</span>`;
+          }
+        }
+      } catch (_) {
+        state.items = FALLBACK_UPDATES.map(item => ({ ...item }));
+        if (statusIndicator) {
+          statusIndicator.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-300"></span><span>Executive Brief (${state.items.length})</span>`;
+        }
+      }
+
+      const visible = getVisibleItems();
+      if (!visible.some(i => i.id === state.selectedItemId)) {
+        state.selectedItemId = visible.length > 0 ? visible[0].id : null;
+      }
+      renderAll();
+    }
+
+    const SYNONYM_GROUPS = [
+      ['kirloskar', 'kfil', 'koppal', 'b000117', 'b000115'],
+      ['payment', 'bank', 'hdfc', 'rtgs', 'utr', 'advice', 'tally', 'ledger', 'invoice'],
+      ['railway', 'rnjp', 'irbd', 'demurrage', 'rake'],
+      ['dispatch', 'outward', 'truck', 'vehicle', 'veh', 'jai raj'],
+      ['nmdc', 'inward', 'mines', 'lot', 'ln 19/1546'],
+      ['vedanta', 'sesa', 'ariba', 'rfp', 'tender']
+    ];
+
+    function expandQueryTokens(rawQuery) {
+      const tokens = rawQuery.toLowerCase().split(/\s+/).filter(Boolean);
+      const expanded = [];
+      tokens.forEach(tok => {
+        if (tok.includes(':')) {
+          expanded.push({ type: 'op', raw: tok });
+          return;
+        }
+        const group = SYNONYM_GROUPS.find(g => g.some(w => w.includes(tok) || tok.includes(w)));
+        expanded.push({ type: 'term', terms: group ? Array.from(new Set([tok, ...group])) : [tok] });
+      });
+      return expanded;
+    }
+
+    function runIntelligentSearch(query, urgentOnly = false) {
+      const parsed = expandQueryTokens(query);
+      const results = [];
+
+      state.items.forEach(item => {
+        if (urgentOnly && !item.urgent) return;
+        const hay = `${item.senderName} ${item.senderEmail} ${item.subject} ${item.summary} ${item.rawBody} ${item.department} ${item.refMetric} ${(item.attachments || []).join(' ')}`.toLowerCase();
+        let score = 0;
+        let matchesAll = true;
+
+        for (const p of parsed) {
+          if (p.type === 'op') {
+            const [op, val = ''] = p.raw.split(':');
+            if (op === 'is' && val === 'urgent') {
+              if (!item.urgent) { matchesAll = false; break; }
+              score += 5;
+            } else if (op === 'is' && val === 'sent') {
+              if (item.direction !== 'sent') { matchesAll = false; break; }
+              score += 5;
+            } else if (op === 'has' && val.startsWith('attach')) {
+              if (!item.attachments || item.attachments.length === 0) { matchesAll = false; break; }
+              score += 5;
+            } else if (op === 'from' && val) {
+              if (!(`${item.senderName} ${item.senderEmail}`).toLowerCase().includes(val)) { matchesAll = false; break; }
+              score += 6;
+            } else if (op === 'dept' && val) {
+              if (!item.department.toLowerCase().includes(val)) { matchesAll = false; break; }
+              score += 5;
+            } else if (!hay.includes(p.raw)) {
+              matchesAll = false;
+              break;
+            }
+          } else {
+            const hit = p.terms.some(t => hay.includes(t));
+            if (!hit) {
+              matchesAll = false;
+              break;
+            }
+            if (item.subject.toLowerCase().includes(p.terms[0])) score += 6;
+            if (item.senderName.toLowerCase().includes(p.terms[0])) score += 5;
+            score += 3;
+          }
+        }
+
+        if (matchesAll) {
+          if (!item.spam) score += 2;
+          if (item.urgent) score += 1;
+          results.push({ item, score });
+        }
+      });
+
+      return results.sort((a, b) => b.score - a.score).map(r => r.item);
+    }
+
+    function highlightSearchTerms(text, query) {
+      const safe = escapeHtml(text);
+      const q = (query || '').trim();
+      if (!q) return safe;
+      const words = q.split(/\s+/).filter(w => w.length >= 2 && !w.includes(':'));
+      if (words.length === 0) return safe;
+      const pattern = new RegExp(`(${words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
+      return safe.replace(pattern, '<mark class="bg-[#fff4ce] text-[#201f1e] px-0.5 rounded-2xs font-semibold">$1</mark>');
+    }
+
+    function getVisibleItems() {
+      const q = state.searchQuery.trim();
+      if (q) {
+        return runIntelligentSearch(q, state.onlyUrgent);
+      }
+
+      return state.items.filter(item => {
+        if (state.onlyUrgent && !item.urgent) return false;
+        if (state.activeFolder === 'all') return true;
+        if (state.activeFolder === 'spam') return item.spam === true;
+        if (item.spam) return false;
+        if (state.activeFolder === 'important') return true;
+        if (state.activeFolder === 'finance') return item.department === 'Finance';
+        if (state.activeFolder === 'sent') return item.direction === 'sent';
+        return item.department === state.activeFolder;
+      });
+    }
+
+    function renderNavigation() {
+      const allCount = state.items.length;
+      const nonSpam = state.items.filter(i => !i.spam);
+      const financeCount = state.items.filter(i => i.department === 'Finance').length;
+      const sentCount = state.items.filter(i => i.direction === 'sent').length;
+      const spamCount = state.items.filter(i => i.spam).length;
+
+      const favorites = [
+        { id: 'all', label: 'All Mail', count: allCount, icon: '✉' },
+        { id: 'important', label: 'Important Executive', count: nonSpam.length, icon: '★' },
+        { id: 'finance', label: 'Finance Vault (All)', count: financeCount, icon: '₹' },
+        { id: 'sent', label: 'Sent Items', count: sentCount, icon: '↗' }
+      ];
+
+      favoritesNavList.innerHTML = favorites.map(f => `
+        <button type="button" data-folder="${f.id}" class="outlook-nav-item w-full text-left ${state.activeFolder === f.id && !state.searchQuery ? 'active' : ''}">
+          <span class="flex items-center gap-2 truncate">
+            <span class="text-xs w-4 text-center text-[#0078d4]">${f.icon}</span>
+            <span class="truncate">${f.label}</span>
+          </span>
+          <span class="text-xs font-semibold ${state.activeFolder === f.id ? 'text-[#005a9e]' : 'text-[#605e5c]'}">${f.count}</span>
+        </button>
+      `).join('');
+
+      const deptFolders = [
+        { id: 'Operations', label: 'Operations' },
+        { id: 'Dispatch', label: 'Dispatch' },
+        { id: 'Lab/Quality', label: 'Lab / Quality' },
+        { id: 'HR', label: 'HR & Admin' },
+        { id: 'General', label: 'General & Tenders' },
+        { id: 'spam', label: 'Junk / AI Spam' }
+      ];
+
+      foldersNavList.innerHTML = deptFolders.map(df => {
+        const count = df.id === 'spam'
+          ? spamCount
+          : nonSpam.filter(i => i.department === df.id).length;
+        return `
+          <button type="button" data-folder="${df.id}" class="outlook-nav-item w-full text-left ${state.activeFolder === df.id && !state.searchQuery ? 'active' : ''}">
+            <span class="flex items-center gap-2 truncate">
+              <span class="w-2 h-2 rounded-full ${df.id === 'spam' ? 'bg-amber-500' : 'bg-[#8a8886]'}"></span>
+              <span class="truncate">${df.label}</span>
+            </span>
+            <span class="text-xs font-semibold ${df.id === 'spam' ? 'text-amber-700' : 'text-[#605e5c]'}">${count}</span>
+          </button>
+        `;
+      }).join('');
+
+      document.querySelectorAll('[data-folder]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.activeFolder = btn.getAttribute('data-folder');
+          state.searchQuery = '';
+          searchInput.value = '';
+          clearSearchBtn.classList.add('hidden');
+          const visible = getVisibleItems();
+          state.selectedItemId = visible.length > 0 ? visible[0].id : null;
+          renderAll();
+        });
+      });
+    }
+
+    function renderExecutiveStrip() {
+      const nonSpam = state.items.filter(i => !i.spam);
+      const urgentItems = nonSpam.filter(i => i.urgent);
+      const financeItems = state.items.filter(i => i.department === 'Finance');
+      const spamItems = state.items.filter(i => i.spam);
+
+      document.getElementById('metricImportantMails').textContent = nonSpam.length;
+      document.getElementById('metricDecisionsBadge').textContent = `${urgentItems.length} Urgent`;
+      document.getElementById('metricFinanceCount').textContent = financeItems.length;
+      document.getElementById('metricSpamCount').textContent = spamItems.length;
+
+      const deals = nonSpam.filter(i => /rfp|tender|invoice|nmdc|jai raj|dispatch|po-wise/i.test(i.subject + ' ' + i.summary)).slice(0, 3);
+      document.getElementById('dealsCountBadge').textContent = `${deals.length} Active`;
+      document.getElementById('dealsCardList').innerHTML = deals.map(d => `
+        <button type="button" data-open-card-mail="${d.id}" class="exec-item-row w-full text-left px-3 py-2 bg-[#faf9f8] hover:bg-[#f2f9f2] border border-[#edebe9] hover:border-[#bfe5bf] flex items-center justify-between gap-2.5">
+          <div class="min-w-0">
+            <div class="text-[11px] font-semibold text-[#201f1e] truncate">${escapeHtml(d.senderName)}</div>
+            <div class="text-[10px] text-[#605e5c] truncate mt-0.5">${escapeHtml(d.subject)}</div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full bg-[#dff6dd] text-[#107c10] text-[10px] font-semibold shrink-0">${escapeHtml(d.refMetric)}</span>
+        </button>
+      `).join('');
+
+      document.getElementById('financeCardBadge').textContent = `${financeItems.length} Retained`;
+      document.getElementById('financeCardList').innerHTML = financeItems.slice(0, 3).map(f => `
+        <button type="button" data-open-card-mail="${f.id}" class="exec-item-row w-full text-left px-3 py-2 bg-[#faf9f8] hover:bg-[#eff6fc] border border-[#edebe9] hover:border-[#c7e0f4] flex items-center justify-between gap-2.5">
+          <div class="min-w-0">
+            <div class="text-[11px] font-semibold text-[#201f1e] truncate">${escapeHtml(f.senderName)}</div>
+            <div class="text-[10px] text-[#605e5c] truncate mt-0.5">${escapeHtml(f.subject)}</div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full bg-[#deecf9] text-[#005a9e] text-[10px] font-semibold shrink-0">${escapeHtml(f.refMetric)}</span>
+        </button>
+      `).join('');
+
+      document.getElementById('criticalCardList').innerHTML = urgentItems.slice(0, 3).map(u => `
+        <button type="button" data-open-card-mail="${u.id}" class="exec-item-row w-full text-left px-3 py-2 bg-[#faf9f8] hover:bg-[#fdf3f4] border border-[#edebe9] hover:border-[#f1bbbc] flex items-center justify-between gap-2.5">
+          <div class="min-w-0">
+            <div class="text-[11px] font-semibold text-[#201f1e] truncate">${escapeHtml(u.actionRequired)}</div>
+            <div class="text-[10px] text-[#605e5c] truncate mt-0.5">${escapeHtml(u.senderName)} • ${formatTimeIST(u.receivedAt)}</div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full bg-[#fdf3f4] text-[#a4262c] text-[10px] font-semibold shrink-0">${escapeHtml(u.department)}</span>
+        </button>
+      `).join('');
+
+      document.getElementById('financeCardBadge').textContent = `${financeItems.length} Retained`;
+      document.getElementById('financeCardList').innerHTML = financeItems.slice(0, 3).map(f => `
+        <button type="button" data-open-card-mail="${f.id}" class="w-full text-left px-2.5 py-1.5 rounded bg-[#faf9f8] hover:bg-[#eff6fc] border border-[#edebe9] flex items-center justify-between gap-2 transition">
+          <div class="min-w-0">
+            <div class="text-[11px] font-semibold text-[#201f1e] truncate">${escapeHtml(f.senderName)}</div>
+            <div class="text-[10px] text-[#605e5c] truncate">${escapeHtml(f.subject)}</div>
+          </div>
+          <span class="px-1.5 py-0.5 rounded bg-[#eff6fc] text-[#0078d4] text-[10px] font-semibold shrink-0">${escapeHtml(f.refMetric)}</span>
+        </button>
+      `).join('');
+
+      document.getElementById('criticalCardList').innerHTML = urgentItems.slice(0, 3).map(u => `
+        <button type="button" data-open-card-mail="${u.id}" class="w-full text-left px-2.5 py-1.5 rounded bg-[#faf9f8] hover:bg-[#fdf3f4] border border-[#edebe9] flex items-center justify-between gap-2 transition">
+          <div class="min-w-0">
+            <div class="text-[11px] font-semibold text-[#201f1e] truncate">${escapeHtml(u.actionRequired)}</div>
+            <div class="text-[10px] text-[#605e5c] truncate">${escapeHtml(u.senderName)} • ${formatTimeIST(u.receivedAt)}</div>
+          </div>
+          <span class="px-1.5 py-0.5 rounded bg-[#fdf3f4] text-[#a4262c] text-[10px] font-semibold shrink-0">${escapeHtml(u.department)}</span>
+        </button>
+      `).join('');
+
+      document.querySelectorAll('[data-open-card-mail]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-open-card-mail');
+          const found = state.items.find(i => i.id === id);
+          if (found) {
+            state.selectedItemId = found.id;
+            renderMessageList();
+            renderReadingPane();
+            openMailWindow(found);
+          }
+        });
+      });
+    }
+
+    function renderMessageList() {
+      const items = getVisibleItems();
+      const folderNames = {
+        all: 'All Mail',
+        important: 'Important Executive',
+        finance: 'Finance Vault (All)',
+        sent: 'Sent Items',
+        Operations: 'Operations',
+        Dispatch: 'Dispatch',
+        'Lab/Quality': 'Lab / Quality',
+        HR: 'HR & Admin',
+        General: 'General & Tenders',
+        spam: 'Junk / AI Spam'
+      };
+
+      currentFolderTitle.textContent = state.searchQuery.trim()
+        ? `Search: "${state.searchQuery.trim()}"`
+        : (folderNames[state.activeFolder] || state.activeFolder);
+      currentFolderBadge.textContent = items.length;
+
+      if (items.length === 0) {
+        outlookMessageList.innerHTML = `
+          <div class="p-8 text-center text-xs text-[#605e5c]">
+            No correspondence matches this view or filter.
+          </div>
+        `;
+        return;
+      }
+
+      outlookMessageList.innerHTML = items.map(item => {
+        const isSelected = item.id === state.selectedItemId;
+        const initials = item.senderName.split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || 'KM';
+        return `
+          <div
+            data-select-mail="${item.id}"
+            class="outlook-msg-item px-3.5 py-2.5 cursor-pointer ${isSelected ? 'selected' : ''}"
+          >
+            <div class="flex items-start gap-2.5">
+              <div class="w-8 h-8 rounded-full ${item.department === 'Finance' ? 'bg-[#0078d4]' : (item.urgent ? 'bg-[#a4262c]' : 'bg-[#605e5c]')} text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                ${escapeHtml(initials)}
+              </div>
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-[#201f1e] truncate">${highlightSearchTerms(item.senderName, state.searchQuery)}</span>
+                  <span class="text-[10px] text-[#605e5c] shrink-0">${formatTimeIST(item.receivedAt)}</span>
+                </div>
+                <div class="flex items-center justify-between gap-1.5 mt-0.5">
+                  <span class="text-xs font-semibold text-[#005a9e] truncate">${highlightSearchTerms(item.subject, state.searchQuery)}</span>
+                  ${item.attachments && item.attachments.length > 0 ? '<span title="Has attachment" class="text-[11px] text-[#605e5c] shrink-0">📎</span>' : ''}
+                </div>
+                <p class="text-[11px] text-[#605e5c] line-clamp-2 mt-0.5">${highlightSearchTerms(item.summary, state.searchQuery)}</p>
+                <div class="flex items-center justify-between gap-2 mt-1.5">
+                  <div class="flex items-center gap-1.5">
+                    <span class="px-1.5 py-0.2 rounded bg-[#f3f2f1] text-[#323130] text-[10px] font-medium">${escapeHtml(item.department)}</span>
+                    ${item.urgent ? '<span class="px-1.5 py-0.2 rounded bg-[#fdf3f4] text-[#a4262c] text-[10px] font-semibold">Urgent</span>' : ''}
+                  </div>
+                  <button type="button" data-popout-mail="${item.id}" class="text-[10px] font-semibold text-[#0078d4] hover:underline">
+                    Pop Out ↗
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      outlookMessageList.querySelectorAll('[data-select-mail]').forEach(row => {
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('[data-popout-mail]')) return;
+          state.selectedItemId = row.getAttribute('data-select-mail');
+          renderMessageList();
+          renderReadingPane();
+        });
+        row.addEventListener('dblclick', () => {
+          const found = state.items.find(i => i.id === row.getAttribute('data-select-mail'));
+          if (found) openMailWindow(found);
+        });
+      });
+
+      outlookMessageList.querySelectorAll('[data-popout-mail]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const found = state.items.find(i => i.id === btn.getAttribute('data-popout-mail'));
+          if (found) openMailWindow(found);
+        });
+      });
+    }
+
+    function renderReadingPane() {
+      const item = state.items.find(i => i.id === state.selectedItemId);
+      if (!item) {
+        outlookReadingPane.innerHTML = `
+          <div class="flex-1 flex flex-col items-center justify-center text-center p-8 text-[#605e5c]">
+            <div class="text-sm font-semibold text-[#323130]">Select an item to read</div>
+            <p class="text-xs mt-1">Click any correspondence on the left or double-click to open in a resizable window.</p>
+          </div>
+        `;
+        return;
+      }
+
+      const initials = item.senderName.split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || 'KM';
+      outlookReadingPane.innerHTML = `
+        <div class="px-6 py-4 bg-white border-b border-[#edebe9] shrink-0">
+          <div class="flex items-start justify-between gap-3">
+            <h2 class="text-base font-bold text-[#201f1e] leading-snug">${highlightSearchTerms(item.subject, state.searchQuery)}</h2>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${item.department !== 'Finance' ? `
+                <button type="button" id="rpToggleSpamBtn" class="px-2.5 py-1 rounded border border-[#d2d0ce] hover:bg-[#f3f2f1] text-[11px] font-semibold text-[#323130]">
+                  ${item.spam ? 'Not Spam' : 'Move to Junk'}
+                </button>
+              ` : ''}
+              <button type="button" id="rpPopoutBtn" class="px-2.5 py-1 rounded bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11px] font-semibold">
+                Pop Out Window ↗
+              </button>
+            </div>
+          </div>
+
+          <div class="mt-3 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-full bg-[#0078d4] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                ${escapeHtml(initials)}
+              </div>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-[#201f1e] truncate">${escapeHtml(item.senderName)} <span class="font-normal text-[#605e5c]">&lt;${escapeHtml(item.senderEmail)}&gt;</span></div>
+                <div class="text-[11px] text-[#605e5c]">To: MD &amp; Senior Management (KMPL) • ${formatTimeIST(item.receivedAt)}</div>
+              </div>
+            </div>
+            <span class="px-2 py-0.5 rounded bg-[#eff6fc] text-[#005a9e] text-[11px] font-semibold shrink-0">${escapeHtml(item.refMetric)}</span>
+          </div>
+        </div>
+
+        <div class="px-6 py-2.5 bg-[#faf9f8] border-b border-[#edebe9] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div>
+            <span class="font-semibold text-[#605e5c]">Action Required:</span>
+            <span class="font-semibold ${item.urgent ? 'text-[#a4262c]' : 'text-[#201f1e]'} ml-1">${escapeHtml(item.actionRequired)}</span>
+          </div>
+          <button type="button" id="rpCopyMailBtn" class="text-[11px] font-semibold text-[#0078d4] hover:underline">Copy Mail Text</button>
+        </div>
+
+        ${item.attachments && item.attachments.length > 0 ? `
+          <div class="px-6 py-2.5 bg-white border-b border-[#edebe9] flex flex-wrap items-center gap-2 shrink-0">
+            <span class="text-[11px] font-semibold text-[#605e5c]">Attachments:</span>
+            ${item.attachments.map(att => `
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#d2d0ce] bg-[#faf9f8] text-[11px] font-medium text-[#323130]">
+                <span>📎</span>
+                <span>${escapeHtml(att)}</span>
+              </span>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        <div class="flex-1 overflow-y-auto p-6 bg-white">
+          <div class="max-w-3xl text-[13px] text-[#201f1e] leading-relaxed whitespace-pre-wrap">${highlightSearchTerms(item.rawBody, state.searchQuery)}</div>
+        </div>
+      `;
+
+      const popBtn = document.getElementById('rpPopoutBtn');
+      if (popBtn) popBtn.addEventListener('click', () => openMailWindow(item));
+
+      const copyBtn = document.getElementById('rpCopyMailBtn');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', () => {
+          copyTextToClipboard(`From: ${item.senderName} <${item.senderEmail}>\nSubject: ${item.subject}\n\n${item.rawBody}`);
+        });
+      }
+
+      const spamBtn = document.getElementById('rpToggleSpamBtn');
+      if (spamBtn) {
+        spamBtn.addEventListener('click', () => {
+          item.spam = !item.spam;
+          showToast(item.spam ? 'Moved to Junk / AI Spam' : 'Restored to Executive Inbox');
+          const visible = getVisibleItems();
+          state.selectedItemId = visible.length > 0 ? visible[0].id : null;
+          renderAll();
+        });
+      }
+    }
+
+    function openMailWindow(item) {
+      const existing = state.openWindows.find(w => w.item.id === item.id);
+      if (existing) {
+        existing.minimized = false;
+        existing.zIndex = ++state.topZ;
+        renderWindows();
+        return;
+      }
+
+      const offset = (state.openWindows.length % 5) * 28;
+      state.openWindows.push({
+        id: 'win-' + item.id,
+        item,
+        left: Math.min(window.innerWidth - 540, 180 + offset),
+        top: Math.min(window.innerHeight - 440, 88 + offset),
+        width: Math.min(640, window.innerWidth - 40),
+        height: Math.min(480, window.innerHeight - 120),
+        minimized: false,
+        maximized: false,
+        zIndex: ++state.topZ
+      });
+      renderWindows();
+    }
+
+    function minimizeMailWindow(winId) {
+      const win = state.openWindows.find(w => w.id === winId);
+      if (win) {
+        win.minimized = true;
+        renderWindows();
+      }
+    }
+
+    function toggleMaximizeMailWindow(winId) {
+      const win = state.openWindows.find(w => w.id === winId);
+      if (win) {
+        win.maximized = !win.maximized;
+        win.minimized = false;
+        win.zIndex = ++state.topZ;
+        renderWindows();
+      }
+    }
+
+    function closeMailWindow(winId) {
+      state.openWindows = state.openWindows.filter(w => w.id !== winId);
+      renderWindows();
+    }
+
+    function tileOpenWindows() {
+      const active = state.openWindows.filter(w => !w.minimized);
+      if (active.length === 0) return;
+      const cols = Math.min(active.length, 2);
+      const rows = Math.ceil(active.length / cols);
+      const tileW = Math.floor((window.innerWidth - 32) / cols);
+      const tileH = Math.floor((window.innerHeight - 104) / rows);
+
+      active.forEach((w, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        w.maximized = false;
+        w.left = 16 + col * tileW;
+        w.top = 56 + row * tileH;
+        w.width = tileW - 8;
+        w.height = tileH - 8;
+      });
+      renderWindows();
+    }
+
+    function minimizeAllWindows() {
+      state.openWindows.forEach(w => { w.minimized = true; });
+      renderWindows();
+    }
+
+    function renderWindows() {
+      if (state.openWindows.length === 0) {
+        mailWindowsLayer.innerHTML = '';
+        windowTaskbar.classList.add('hidden');
+        return;
+      }
+
+      windowTaskbar.classList.remove('hidden');
+      taskbarTabsList.innerHTML = state.openWindows.map(w => `
+        <button type="button" data-taskbar-win="${w.id}" class="px-2.5 py-1 rounded border text-[11px] font-semibold truncate max-w-[210px] ${!w.minimized ? 'bg-[#deecf9] border-[#0078d4] text-[#005a9e]' : 'bg-white border-[#d2d0ce] text-[#323130]'}">
+          ${escapeHtml(w.item.subject)}
+        </button>
+      `).join('');
+
+      taskbarTabsList.querySelectorAll('[data-taskbar-win]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const win = state.openWindows.find(w => w.id === btn.getAttribute('data-taskbar-win'));
+          if (win) {
+            win.minimized = !win.minimized;
+            if (!win.minimized) win.zIndex = ++state.topZ;
+            renderWindows();
+          }
+        });
+      });
+
+      mailWindowsLayer.innerHTML = state.openWindows.filter(w => !w.minimized).map(w => {
+        const style = w.maximized
+          ? `left:0;top:48px;width:100vw;height:calc(100vh - 88px);z-index:${w.zIndex};`
+          : `left:${Math.max(8, w.left)}px;top:${Math.max(48, w.top)}px;width:${w.width}px;height:${w.height}px;z-index:${w.zIndex};`;
+        const initials = w.item.senderName.split(/\s+/).slice(0, 2).map(x => x[0] || '').join('').toUpperCase() || 'KM';
+
+        return `
+          <div data-win-id="${w.id}" style="${style}" class="mail-window pointer-events-auto focused ${w.maximized ? 'maximized' : ''}">
+            <div data-drag-bar="${w.id}" class="bg-[#0078d4] text-white h-8 pl-3 flex items-center justify-between shrink-0 cursor-move">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] font-bold">${escapeHtml(w.item.department)}</span>
+                <span class="text-xs font-semibold truncate">${escapeHtml(w.item.subject)}</span>
+              </div>
+              <div class="flex items-center shrink-0">
+                <button type="button" data-win-min="${w.id}" title="Minimize" class="win-ctrl-btn text-xs">—</button>
+                <button type="button" data-win-max="${w.id}" title="Maximize / Restore" class="win-ctrl-btn text-xs">❐</button>
+                <button type="button" data-win-close="${w.id}" title="Close" class="win-ctrl-btn close-btn text-xs">✕</button>
+              </div>
+            </div>
+
+            <div class="px-4 py-1.5 bg-[#f3f2f1] border-b border-[#edebe9] flex items-center justify-between text-xs shrink-0">
+              <span class="font-semibold text-[#323130]">${escapeHtml(w.item.refMetric)}</span>
+              <button type="button" data-win-copy="${w.id}" class="outlook-ribbon-btn font-semibold text-[#0078d4]">Copy Mail</button>
+            </div>
+
+            <div class="px-4 py-3 bg-white border-b border-[#edebe9] shrink-0">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-full bg-[#0078d4] text-white text-xs font-bold flex items-center justify-center shrink-0">${escapeHtml(initials)}</div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-bold text-[#201f1e] truncate">${escapeHtml(w.item.senderName)} &lt;${escapeHtml(w.item.senderEmail)}&gt;</div>
+                  <div class="text-[11px] text-[#605e5c]">Sent: ${formatTimeIST(w.item.receivedAt)} • Action: ${escapeHtml(w.item.actionRequired)}</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mail-window-body flex-1 overflow-y-auto p-4 bg-white text-xs text-[#201f1e] leading-relaxed whitespace-pre-wrap">${escapeHtml(w.item.rawBody)}</div>
+
+            ${!w.maximized ? `
+              <div data-resize="n" data-resize-win="${w.id}" class="resize-handle resize-n"></div>
+              <div data-resize="s" data-resize-win="${w.id}" class="resize-handle resize-s"></div>
+              <div data-resize="e" data-resize-win="${w.id}" class="resize-handle resize-e"></div>
+              <div data-resize="w" data-resize-win="${w.id}" class="resize-handle resize-w"></div>
+              <div data-resize="nw" data-resize-win="${w.id}" class="resize-handle resize-nw"></div>
+              <div data-resize="ne" data-resize-win="${w.id}" class="resize-handle resize-ne"></div>
+              <div data-resize="sw" data-resize-win="${w.id}" class="resize-handle resize-sw"></div>
+              <div data-resize="se" data-resize-win="${w.id}" class="resize-handle resize-se"></div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+
+      mailWindowsLayer.querySelectorAll('[data-win-min]').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); minimizeMailWindow(b.getAttribute('data-win-min')); }));
+      mailWindowsLayer.querySelectorAll('[data-win-max]').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); toggleMaximizeMailWindow(b.getAttribute('data-win-max')); }));
+      mailWindowsLayer.querySelectorAll('[data-win-close]').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); closeMailWindow(b.getAttribute('data-win-close')); }));
+      mailWindowsLayer.querySelectorAll('[data-win-copy]').forEach(b => b.addEventListener('click', () => {
+        const win = state.openWindows.find(w => w.id === b.getAttribute('data-win-copy'));
+        if (win) copyTextToClipboard(`${win.item.subject}\nFrom: ${win.item.senderName}\n\n${win.item.rawBody}`);
+      }));
+
+      mailWindowsLayer.querySelectorAll('[data-drag-bar]').forEach(bar => {
+        bar.addEventListener('dblclick', () => toggleMaximizeMailWindow(bar.getAttribute('data-drag-bar')));
+        bar.addEventListener('mousedown', (e) => {
+          if (e.target.closest('button')) return;
+          const win = state.openWindows.find(w => w.id === bar.getAttribute('data-drag-bar'));
+          if (!win || win.maximized) return;
+          win.zIndex = ++state.topZ;
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const origLeft = win.left;
+          const origTop = win.top;
+          const onMove = (ev) => {
+            win.left = Math.max(0, Math.min(window.innerWidth - 120, origLeft + (ev.clientX - startX)));
+            win.top = Math.max(48, Math.min(window.innerHeight - 80, origTop + (ev.clientY - startY)));
+            const el = mailWindowsLayer.querySelector(`[data-win-id="${win.id}"]`);
+            if (el) { el.style.left = win.left + 'px'; el.style.top = win.top + 'px'; }
+          };
+          const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        });
+      });
+
+      mailWindowsLayer.querySelectorAll('[data-resize]').forEach(handle => {
+        handle.addEventListener('mousedown', (e) => {
+          e.stopPropagation();
+          const dir = handle.getAttribute('data-resize');
+          const win = state.openWindows.find(w => w.id === handle.getAttribute('data-resize-win'));
+          if (!win) return;
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const { left, top, width, height } = win;
+          const onMove = (ev) => {
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            if (dir.includes('e')) win.width = Math.max(380, width + dx);
+            if (dir.includes('s')) win.height = Math.max(320, height + dy);
+            if (dir.includes('w')) {
+              const nw = Math.max(380, width - dx);
+              win.left = left + (width - nw);
+              win.width = nw;
+            }
+            if (dir.includes('n')) {
+              const nh = Math.max(320, height - dy);
+              win.top = Math.max(48, top + (height - nh));
+              win.height = nh;
+            }
+            const el = mailWindowsLayer.querySelector(`[data-win-id="${win.id}"]`);
+            if (el) {
+              el.style.left = win.left + 'px';
+              el.style.top = win.top + 'px';
+              el.style.width = win.width + 'px';
+              el.style.height = win.height + 'px';
+            }
+          };
+          const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+          };
+          window.addEventListener('mousemove', onMove);
+          window.addEventListener('mouseup', onUp);
+        });
+      });
+    }
+
+    function openQuickPeekModal() {
+      const nonSpam = state.items.filter(i => !i.spam);
+      const urgent = nonSpam.filter(i => i.urgent);
+      const finance = state.items.filter(i => i.department === 'Finance');
+      const deals = nonSpam.filter(i => i.department === 'Dispatch' || i.department === 'Operations' || i.department === 'General');
+
+      const body = document.getElementById('quickPeekFormattedBody');
+      body.innerHTML = `
+        <div class="grid grid-cols-3 gap-3">
+          <div class="bg-white border border-[#edebe9] rounded p-3">
+            <div class="text-[11px] text-[#605e5c] font-semibold">Actionable Mails</div>
+            <div class="text-xl font-bold text-[#201f1e] mt-0.5">${nonSpam.length}</div>
+          </div>
+          <div class="bg-white border border-[#edebe9] rounded p-3">
+            <div class="text-[11px] text-[#605e5c] font-semibold">Urgent Decisions</div>
+            <div class="text-xl font-bold text-[#a4262c] mt-0.5">${urgent.length}</div>
+          </div>
+          <div class="bg-white border border-[#edebe9] rounded p-3">
+            <div class="text-[11px] text-[#605e5c] font-semibold">Finance Vault</div>
+            <div class="text-xl font-bold text-[#0078d4] mt-0.5">${finance.length}</div>
+          </div>
+        </div>
+
+        <div class="bg-white border border-[#edebe9] rounded p-4">
+          <div class="text-xs font-bold text-[#a4262c] uppercase tracking-wider mb-2">1. Urgent Management Decisions</div>
+          <ul class="space-y-2 text-xs text-[#201f1e]">
+            ${urgent.map(u => `<li><span class="font-bold">[${escapeHtml(u.department)}]</span> ${escapeHtml(u.actionRequired)} — <span class="text-[#605e5c]">${escapeHtml(u.senderName)} (${escapeHtml(u.refMetric)})</span></li>`).join('')}
+          </ul>
+        </div>
+
+        <div class="bg-white border border-[#edebe9] rounded p-4">
+          <div class="text-xs font-bold text-[#107c10] uppercase tracking-wider mb-2">2. Dispatch, Mines &amp; Deals</div>
+          <ul class="space-y-2 text-xs text-[#201f1e]">
+            ${deals.map(d => `<li><span class="font-bold">${escapeHtml(d.senderName)} (${escapeHtml(d.refMetric)}):</span> ${escapeHtml(d.summary)}</li>`).join('')}
+          </ul>
+        </div>
+
+        <div class="bg-white border border-[#edebe9] rounded p-4">
+          <div class="text-xs font-bold text-[#0078d4] uppercase tracking-wider mb-2">3. Finance &amp; Banking Updates</div>
+          <ul class="space-y-2 text-xs text-[#201f1e]">
+            ${finance.map(f => `<li><span class="font-bold">${escapeHtml(f.senderName)} (${escapeHtml(f.refMetric)}):</span> ${escapeHtml(f.summary)}</li>`).join('')}
+          </ul>
+        </div>
+      `;
+
+      document.getElementById('quickPeekModal').classList.remove('hidden');
+    }
+
+    function appendAiBubble(role, html) {
+      const feed = document.getElementById('kejminChatFeed');
+      const wrap = document.createElement('div');
+      wrap.className = role === 'user' ? 'flex justify-end' : 'flex justify-start';
+      wrap.innerHTML = role === 'user'
+        ? `<div class="max-w-[85%] rounded-lg px-3.5 py-2.5 bg-[#0078d4] text-white text-xs leading-relaxed shadow-2xs">${escapeHtml(html)}</div>`
+        : `<div class="max-w-[92%] rounded-lg px-3.5 py-3 bg-white border border-[#edebe9] text-xs text-[#201f1e] leading-relaxed shadow-2xs space-y-2">${html}</div>`;
+      feed.appendChild(wrap);
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function answerWithKejminIntelligence(promptText) {
+      const q = promptText.trim();
+      if (!q) return;
+      appendAiBubble('user', q);
+
+      const isPastedBlock = q.length > 140 || q.includes('\n');
+      if (isPastedBlock) {
+        const parsed = classifyRecord('pasted-' + Date.now(), {
+          sender: 'Pasted Correspondence',
+          subject: q.split('\n')[0].slice(0, 70),
+          bodySnippet: q
+        });
+        appendAiBubble('ai', `
+          <div class="font-bold text-[#005a9e]">KEJMIN Personal Intelligence Extraction</div>
+          <div class="grid grid-cols-2 gap-2 text-[11px] bg-[#faf9f8] p-2 rounded border border-[#edebe9]">
+            <div><span class="text-[#605e5c]">Department:</span> <b>${escapeHtml(parsed.department)}</b></div>
+            <div><span class="text-[#605e5c]">Metric / Ref:</span> <b>${escapeHtml(parsed.refMetric)}</b></div>
+            <div class="col-span-2"><span class="text-[#605e5c]">Action Required:</span> <b class="text-[#a4262c]">${escapeHtml(parsed.actionRequired)}</b></div>
+          </div>
+          <div>${escapeHtml(parsed.summary)}</div>
+        `);
+        return;
+      }
+
+      const matches = runIntelligentSearch(q, false).slice(0, 4);
+      if (matches.length === 0) {
+        const topUrgent = state.items.filter(i => !i.spam && i.urgent).slice(0, 3);
+        appendAiBubble('ai', `
+          <div>No direct keyword hit for <b>"${escapeHtml(q)}"</b>, so here are the top active executive items today:</div>
+          <ul class="list-disc pl-4 space-y-1 text-[11px]">
+            ${topUrgent.map(m => `<li><b>${escapeHtml(m.senderName)}</b> (${escapeHtml(m.refMetric)}): ${escapeHtml(m.summary)}</li>`).join('')}
+          </ul>
+        `);
+        return;
+      }
+
+      appendAiBubble('ai', `
+        <div class="font-bold text-[#005a9e]">Found ${matches.length} matching update(s) for "${escapeHtml(q)}"</div>
+        <div class="space-y-2">
+          ${matches.map(m => `
+            <div class="p-2 rounded bg-[#faf9f8] border border-[#edebe9]">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-[#201f1e]">${escapeHtml(m.senderName)}</span>
+                <span class="px-1.5 py-0.2 rounded bg-[#deecf9] text-[#005a9e] text-[10px] font-semibold">${escapeHtml(m.refMetric)}</span>
+              </div>
+              <div class="text-[11px] text-[#323130] mt-0.5">${escapeHtml(m.summary)}</div>
+              <div class="text-[10px] font-semibold text-[#a4262c] mt-1">Action: ${escapeHtml(m.actionRequired)}</div>
+            </div>
+          `).join('')}
+        </div>
+      `);
+    }
+
+    function renderAll() {
+      document.getElementById('aiIndexedCountBadge').textContent = `${state.items.length} Mails Indexed`;
+      renderNavigation();
+      renderExecutiveStrip();
+      renderMessageList();
+      renderReadingPane();
+      renderWindows();
+    }
+
+    function updateSmartSearchDropdown() {
+      const q = state.searchQuery.trim();
+      searchScopeBadge.textContent = q ? 'Smart Match' : 'All Mails';
+
+      if (!q) {
+        smartSearchInstantSummary.classList.add('hidden');
+        if (state.recentSearches.length === 0) {
+          smartSearchResultsPreview.innerHTML = `
+            <div class="px-3.5 py-3 text-[11px] text-[#605e5c]">
+              No recent searches yet. Type a party, invoice, or keyword above and press Enter.
+            </div>
+          `;
+          return;
+        }
+
+        smartSearchResultsPreview.innerHTML = `
+          <div class="px-3.5 py-1.5 bg-[#faf9f8] border-b border-[#edebe9] flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-[#605e5c]">Recent Searches</span>
+            <button type="button" id="clearAllRecentBtn" class="text-[10px] font-semibold text-[#0078d4] hover:underline">Clear all</button>
+          </div>
+          ${state.recentSearches.map(term => `
+            <div class="flex items-center justify-between hover:bg-[#f3f2f1] px-3.5 py-2 transition group">
+              <button type="button" data-recent-term="${escapeHtml(term)}" class="recent-search-item flex items-center gap-2.5 text-left flex-1 min-w-0">
+                <svg class="w-3.5 h-3.5 text-[#605e5c] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span class="text-xs text-[#201f1e] truncate">${escapeHtml(term)}</span>
+              </button>
+              <button type="button" data-remove-recent="${escapeHtml(term)}" title="Remove from history" class="remove-recent-btn text-[11px] text-[#605e5c] hover:text-[#201f1e] px-1.5 opacity-70 group-hover:opacity-100">✕</button>
+            </div>
+          `).join('')}
+        `;
+
+        const clearAllBtn = document.getElementById('clearAllRecentBtn');
+        if (clearAllBtn) {
+          clearAllBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            state.recentSearches = [];
+            try { localStorage.removeItem('kmpl_recent_searches'); } catch (_) {}
+            updateSmartSearchDropdown();
+          });
+        }
+
+        smartSearchResultsPreview.querySelectorAll('.recent-search-item').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const term = btn.getAttribute('data-recent-term');
+            searchInput.value = term;
+            state.searchQuery = term;
+            clearSearchBtn.classList.remove('hidden');
+            saveRecentSearch(term);
+            const visible = getVisibleItems();
+            if (visible.length > 0) state.selectedItemId = visible[0].id;
+            renderMessageList();
+            renderReadingPane();
+            updateSmartSearchDropdown();
+          });
+        });
+
+        smartSearchResultsPreview.querySelectorAll('.remove-recent-btn').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            removeRecentSearch(btn.getAttribute('data-remove-recent'));
+          });
+        });
+        return;
+      }
+
+      const ranked = runIntelligentSearch(q, state.onlyUrgent);
+      smartSearchInstantSummary.classList.remove('hidden');
+      smartSearchInstantSummary.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span>Found <b>${ranked.length}</b> intelligent match(es) for <b>"${escapeHtml(q)}"</b></span>
+          <button type="button" id="askAiFromSearchBtn" class="text-[11px] font-bold text-[#0078d4] hover:underline">Ask KEJMIN AI ↗</button>
+        </div>
+      `;
+
+      const askBtn = document.getElementById('askAiFromSearchBtn');
+      if (askBtn) {
+        askBtn.addEventListener('click', () => {
+          smartSearchDropdown.classList.add('hidden');
+          document.getElementById('kejminAiDrawer').classList.remove('hidden');
+          answerWithKejminIntelligence(q);
+        });
+      }
+
+      if (ranked.length === 0) {
+        smartSearchResultsPreview.innerHTML = `<div class="px-3.5 py-3 text-xs text-[#605e5c]">No matching emails found.</div>`;
+        return;
+      }
+
+      smartSearchResultsPreview.innerHTML = ranked.slice(0, 5).map(item => `
+        <button type="button" data-quick-select-mail="${item.id}" class="smart-search-hit w-full text-left px-3.5 py-2 hover:bg-[#f3f2f1] transition block">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold text-[#201f1e] truncate">${highlightSearchTerms(item.senderName, q)}</span>
+            <span class="text-[10px] font-semibold text-[#005a9e] shrink-0">${escapeHtml(item.refMetric)}</span>
+          </div>
+          <div class="text-[11px] text-[#323130] truncate">${highlightSearchTerms(item.subject, q)}</div>
+        </button>
+      `).join('');
+
+      smartSearchResultsPreview.querySelectorAll('.smart-search-hit').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-quick-select-mail');
+          const found = state.items.find(i => i.id === id);
+          saveRecentSearch(state.searchQuery);
+          smartSearchDropdown.classList.add('hidden');
+          if (found) {
+            state.selectedItemId = found.id;
+            renderMessageList();
+            renderReadingPane();
+          }
+        });
+      });
+    }
+
+    searchInput.addEventListener('input', () => {
+      state.searchQuery = searchInput.value;
+      clearSearchBtn.classList.toggle('hidden', !state.searchQuery);
+      const visible = getVisibleItems();
+      if (visible.length > 0 && !visible.some(i => i.id === state.selectedItemId)) {
+        state.selectedItemId = visible[0].id;
+      }
+      renderMessageList();
+      renderReadingPane();
+      updateSmartSearchDropdown();
+      smartSearchDropdown.classList.remove('hidden');
+    });
+
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && state.searchQuery.trim()) {
+        saveRecentSearch(state.searchQuery);
+        smartSearchDropdown.classList.add('hidden');
+      }
+    });
+
+    searchInput.addEventListener('focus', () => {
+      updateSmartSearchDropdown();
+      smartSearchDropdown.classList.remove('hidden');
+    });
+
+    clearSearchBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      state.searchQuery = '';
+      clearSearchBtn.classList.add('hidden');
+      const visible = getVisibleItems();
+      if (visible.length > 0) state.selectedItemId = visible[0].id;
+      renderAll();
+      updateSmartSearchDropdown();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#globalSearchWrapper')) {
+        smartSearchDropdown.classList.add('hidden');
+      }
+    });
+
+    document.querySelectorAll('.search-token-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const token = btn.getAttribute('data-search-token');
+        searchInput.value = token;
+        state.searchQuery = token;
+        clearSearchBtn.classList.remove('hidden');
+        saveRecentSearch(token);
+        const visible = getVisibleItems();
+        if (visible.length > 0) state.selectedItemId = visible[0].id;
+        renderMessageList();
+        renderReadingPane();
+        updateSmartSearchDropdown();
+        searchInput.focus();
+      });
+    });
+
+    // Toolbar & Navigation Controls
+    document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
+      document.getElementById('outlookFolderPane').classList.toggle('hidden');
+    });
+
+    istDateInput.addEventListener('change', () => {
+      if (istDateInput.value) fetchDailyUpdates(istDateInput.value);
+    });
+
+    document.getElementById('toggleHighlightCardsBtn').addEventListener('click', () => {
+      const btn = document.getElementById('toggleHighlightCardsBtn');
+      const row = document.getElementById('executiveHighlightCardsRow');
+      const openIcon = document.getElementById('eyeOpenIcon');
+      const closedIcon = document.getElementById('eyeClosedIcon');
+      const isHidden = row.classList.toggle('hidden');
+      openIcon.classList.toggle('hidden', isHidden);
+      closedIcon.classList.toggle('hidden', !isHidden);
+      if (isHidden) {
+        btn.classList.remove('text-[#005a9e]', 'bg-[#eff6fc]', 'border-[#c7e0f4]');
+        btn.classList.add('text-[#605e5c]');
+      } else {
+        btn.classList.remove('text-[#605e5c]');
+        btn.classList.add('text-[#005a9e]', 'bg-[#eff6fc]', 'border-[#c7e0f4]');
+      }
+    });
+
+    document.querySelectorAll('.ai-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        answerWithKejminIntelligence(chip.getAttribute('data-ai-prompt'));
+      });
+    });
+
+    // Initialize Dashboard
+    fetchDailyUpdates(state.selectedDate);
+  </script>
+</body>
+</html>

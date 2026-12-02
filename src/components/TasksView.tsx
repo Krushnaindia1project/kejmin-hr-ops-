@@ -1,6 +1,40 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { DirectoryEntry, Holiday, Priority, RepeatMode, TaskDoc, ViewId, WEIGHTS } from '../types';
-import { findHoliday, initialsOf, isSundayDate, nextDailyRunDate, nowTimeStr, todayStr } from '../utils/crypto';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Bell, Check, FileText, MessageSquare } from 'lucide-react';
+import {
+  AttendanceRecord,
+  AttendanceSettings,
+  canEditTaskRole,
+  DirectoryEntry,
+  Holiday,
+  Priority,
+  RepeatMode,
+  TaskDoc,
+  ViewId,
+  WEIGHTS,
+  WhatsAppQueueItem,
+  WhatsAppSystemState,
+} from '../types';
+import {
+  findHoliday,
+  initialsOf,
+  isSundayDate,
+  localDateStr,
+  nextDailyRunDate,
+  nowTimeStr,
+  todayStr,
+} from '../utils/crypto';
+import {
+  downloadTaskReportExcel,
+  downloadTeamAttendanceExcel,
+  getTaskStageRoleForEmployee,
+} from '../utils/excelReports';
+import {
+  formatWhatsAppPhoneDisplay,
+  resolveUserPhone,
+  UserPhoneLookupIndex,
+} from '../services/whatsappService';
+import { WhatsAppDispatchLog } from './WhatsAppDispatchLog';
+import { WhatsAppTemplatesView } from './WhatsAppTemplatesView';
 
 interface TasksViewProps {
   me: DirectoryEntry;
@@ -8,13 +42,26 @@ interface TasksViewProps {
   canSeeAll: boolean;
   canSendBack: boolean;
   canDeleteTasks: boolean;
+  canExportReports: boolean;
+  canCorrectAttendance: boolean;
+  canAccessWhatsApp: boolean;
   isAdmin: boolean;
   myTasks: TaskDoc[];
   directory: DirectoryEntry[];
   branches: string[];
   locations: string[];
   holidays: Holiday[];
+  attendance: AttendanceRecord[];
+  settings: AttendanceSettings;
+  whatsappStatus: WhatsAppSystemState;
+  userPhoneLookup: UserPhoneLookupIndex;
+  waQueue: WhatsAppQueueItem[];
+  sentTaskIds: Set<string>;
+  onSendWhatsAppReminder: (task: TaskDoc) => Promise<void>;
+  onNotifyAllPending: (pendingTasks: TaskDoc[]) => Promise<void>;
   onNavigate: (v: ViewId) => void;
+  onToast?: (msg: string) => void;
+  onExportReport?: (kind: 'tasks' | 'attendance', meta: string) => void;
   onAdvance: (task: TaskDoc) => Promise<void>;
   onSendBack: (task: TaskDoc, reason: string) => Promise<void>;
   onEditTask: (params: {
@@ -41,24 +88,52 @@ export const TasksView: React.FC<TasksViewProps> = ({
   canSeeAll,
   canSendBack,
   canDeleteTasks,
+  canExportReports,
+  canCorrectAttendance,
+  canAccessWhatsApp,
   isAdmin,
   myTasks,
   directory,
   branches,
   locations,
   holidays,
+  attendance,
+  settings,
+  whatsappStatus,
+  userPhoneLookup,
+  waQueue,
+  sentTaskIds,
+  onSendWhatsAppReminder,
+  onNotifyAllPending,
   onNavigate,
+  onToast,
+  onExportReport,
   onAdvance,
   onSendBack,
   onEditTask,
   onDeleteTask,
   onAttachProof,
 }) => {
+  const [sectionTab, setSectionTab] = useState<'tasks' | 'dispatchLog' | 'templates'>('tasks');
+
+  useEffect(() => {
+    if (!canAccessWhatsApp && sectionTab !== 'tasks') {
+      setSectionTab('tasks');
+    }
+  }, [canAccessWhatsApp, sectionTab]);
+  const [waBusyTaskId, setWaBusyTaskId] = useState<string | null>(null);
+  const [bulkWaBusy, setBulkWaBusy] = useState(false);
+  const [defaultTodayFocus, setDefaultTodayFocus] = useState(true);
+  const [brokenPhotos, setBrokenPhotos] = useState<Record<string, boolean>>({});
   const [filterTab, setFilterTab] = useState<TabFilter>('all');
   const [search, setSearch] = useState('');
   const [branchFilter, setBranchFilter] = useState('All');
   const [locFilter, setLocFilter] = useState('All');
   const [impFilter, setImpFilter] = useState('All');
+  const [empFilter, setEmpFilter] = useState('All');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [preferCardsWhenSelected, setPreferCardsWhenSelected] = useState(false);
   const [sortBy, setSortBy] = useState<SortMode>('due');
   const [viewMode, setViewMode] = useState<'list' | 'board'>(() => {
     try {
@@ -99,53 +174,106 @@ export const TasksView: React.FC<TasksViewProps> = ({
     const map: Record<string, DirectoryEntry> = {};
     directory.forEach((d) => {
       map[d.name] = d;
+      const norm = d.name.trim().toLowerCase();
+      if (norm && !map[norm]) map[norm] = d;
     });
     return map;
   }, [directory]);
 
-  const allEmployeeNames = useMemo(
-    () => Array.from(new Set(directory.map((d) => d.name))),
+  const allEmployeeNames = useMemo(() => {
+    const names = new Set<string>(directory.map((d) => d.name));
+    myTasks.forEach((t) => {
+      if (t.createdBy) names.add(t.createdBy);
+      t.path.forEach((p) => {
+        if (p) names.add(p);
+      });
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [directory, myTasks]);
+
+  const sortedDirectory = useMemo(
+    () => [...directory].sort((a, b) => a.name.localeCompare(b.name)),
     [directory]
   );
+
+  const canDownloadAllAttendance =
+    canSeeAll || canCorrectAttendance || canExportReports || isAdmin;
+
+  const hasReportSelection =
+    empFilter !== 'All' || Boolean(fromDate) || Boolean(toDate);
+
+  const invalidDateRange = Boolean(fromDate && toDate && fromDate > toDate);
+
+  const hasAnyFilter =
+    hasReportSelection ||
+    branchFilter !== 'All' ||
+    locFilter !== 'All' ||
+    impFilter !== 'All' ||
+    Boolean(search.trim()) ||
+    filterTab !== 'all';
+
+  const isDefaultTodayMode = defaultTodayFocus && !hasAnyFilter;
+
+  const clearAllFilters = () => {
+    setEmpFilter('All');
+    setFromDate('');
+    setToDate('');
+    setBranchFilter('All');
+    setLocFilter('All');
+    setImpFilter('All');
+    setSearch('');
+    setFilterTab('all');
+    setDefaultTodayFocus(true);
+    setPreferCardsWhenSelected(false);
+  };
 
   const isOpen = (t: TaskDoc) => t.stage < t.path.length && t.status !== 'closed';
   const isFutureDaily = (t: TaskDoc) => isOpen(t) && t.repeatMode === 'daily' && t.dueAt > td;
   const isOver = (t: TaskDoc) =>
     isOpen(t) && (t.dueAt < td || (t.dueAt === td && Boolean(t.dueTime) && nowHm > (t.dueTime || '')));
   const isMineTurn = (t: TaskDoc) => isOpen(t) && !isFutureDaily(t) && t.path[t.stage] === me.name;
-  const canEditTask = (t: TaskDoc) => isAdmin || (isOpen(t) && t.createdBy === me.name);
+  const canEditAnyTask = canEditTaskRole(me.role);
+  const canEditTask = (_t?: TaskDoc) => canEditAnyTask;
   const canDeleteTask = () => canDeleteTasks;
 
-  const counts = useMemo(
-    () => ({
-      all: myTasks.length,
-      mine: myTasks.filter(isMineTurn).length,
-      prog: myTasks.filter(isOpen).length,
-      over: myTasks.filter(isOver).length,
-      done: myTasks.filter((t) => !isOpen(t)).length,
-    }),
-    [myTasks, td, me.name]
-  );
-
-  const filteredTasks = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = myTasks.filter((t) => {
-      if (filterTab === 'mine' && !isMineTurn(t)) return false;
-      if (filterTab === 'prog' && !isOpen(t)) return false;
-      if (filterTab === 'over' && !isOver(t)) return false;
-      if (filterTab === 'done' && isOpen(t)) return false;
-      if (branchFilter !== 'All' && t.branch !== branchFilter) return false;
-      if (locFilter !== 'All' && t.location !== locFilter) return false;
-      if (impFilter !== 'All' && t.priority !== impFilter) return false;
-      if (q) {
-        const hay = `${t.title} ${t.path.join(' ')} ${t.branch} ${t.location}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  const scopedTasks = useMemo(() => {
+    if (invalidDateRange) return [];
+    return myTasks.filter((t) => {
+      if (empFilter !== 'All') {
+        const involved = t.path.includes(empFilter) || t.createdBy === empFilter;
+        if (!involved) return false;
+      }
+      if (fromDate || toDate) {
+        const dueOk = (!fromDate || t.dueAt >= fromDate) && (!toDate || t.dueAt <= toDate);
+        const createdDate = t.createdAt ? localDateStr(t.createdAt.toDate()) : '';
+        const createdOk =
+          Boolean(createdDate) &&
+          (!fromDate || createdDate >= fromDate) &&
+          (!toDate || createdDate <= toDate);
+        if (!dueOk && !createdOk) return false;
       }
       return true;
     });
+  }, [myTasks, empFilter, fromDate, toDate, invalidDateRange]);
 
+  const counts = useMemo(
+    () => ({
+      all: scopedTasks.length,
+      mine: scopedTasks.filter(isMineTurn).length,
+      prog: scopedTasks.filter(isOpen).length,
+      over: scopedTasks.filter(isOver).length,
+      done: scopedTasks.filter((t) => !isOpen(t)).length,
+    }),
+    [scopedTasks, td, me.name]
+  );
+
+  const sortTasks = (list: TaskDoc[]) => {
     const cmpDate = (a: TaskDoc, b: TaskDoc) =>
-      a.dueAt < b.dueAt ? -1 : a.dueAt > b.dueAt ? 1 : 0;
+      a.dueAt < b.dueAt
+        ? -1
+        : a.dueAt > b.dueAt
+          ? 1
+          : (a.dueTime || '').localeCompare(b.dueTime || '');
 
     return [...list].sort((a, b) => {
       if (sortBy === 'due') {
@@ -159,7 +287,105 @@ export const TasksView: React.FC<TasksViewProps> = ({
       const bt = b.createdAt?.toMillis() || 0;
       return bt - at;
     });
-  }, [myTasks, filterTab, search, branchFilter, locFilter, impFilter, sortBy, td, me.name]);
+  };
+
+  const defaultTodayTasks = useMemo(
+    () => sortTasks(scopedTasks.filter((t) => t.dueAt === td && !isOver(t))),
+    [scopedTasks, sortBy, td, nowHm]
+  );
+
+  const defaultOverdueTasks = useMemo(
+    () => sortTasks(scopedTasks.filter((t) => isOver(t))),
+    [scopedTasks, sortBy, td, nowHm]
+  );
+
+  const filteredTasks = useMemo(() => {
+    if (isDefaultTodayMode) {
+      return [...defaultTodayTasks, ...defaultOverdueTasks];
+    }
+    const q = search.trim().toLowerCase();
+    const list = scopedTasks.filter((t) => {
+      if (filterTab === 'mine' && !isMineTurn(t)) return false;
+      if (filterTab === 'prog' && !isOpen(t)) return false;
+      if (filterTab === 'over' && !isOver(t)) return false;
+      if (filterTab === 'done' && isOpen(t)) return false;
+      if (branchFilter !== 'All' && t.branch !== branchFilter) return false;
+      if (locFilter !== 'All' && t.location !== locFilter) return false;
+      if (impFilter !== 'All' && t.priority !== impFilter) return false;
+      if (q) {
+        const hay = `${t.title} ${t.path.join(' ')} ${t.branch} ${t.location} ${t.createdBy || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return sortTasks(list);
+  }, [
+    isDefaultTodayMode,
+    defaultTodayTasks,
+    defaultOverdueTasks,
+    scopedTasks,
+    filterTab,
+    search,
+    branchFilter,
+    locFilter,
+    impFilter,
+    sortBy,
+    td,
+    nowHm,
+    me.name,
+  ]);
+
+  const reportSummary = useMemo(() => {
+    const total = filteredTasks.length;
+    const done = filteredTasks.filter((t) => !isOpen(t)).length;
+    const overdue = filteredTasks.filter(isOver).length;
+    const inProg = total - done - overdue;
+    const dueToday = filteredTasks.filter((t) => isOpen(t) && !isOver(t) && t.dueAt === td).length;
+    const highCount = filteredTasks.filter((t) => t.priority === 'High').length;
+    const medCount = filteredTasks.filter((t) => t.priority === 'Medium').length;
+    const lowCount = filteredTasks.filter((t) => t.priority === 'Low').length;
+    const totalPoints = filteredTasks.reduce((s, t) => s + (WEIGHTS[t.priority] || 0), 0);
+    const totalProofs = filteredTasks.reduce((s, t) => s + (t.proofs?.length || 0), 0);
+    const completionPct = total ? Math.round((done / total) * 100) : 0;
+    const waitingOnSelected =
+      empFilter === 'All'
+        ? 0
+        : filteredTasks.filter(
+            (t) => isOpen(t) && !isFutureDaily(t) && t.path[t.stage] === empFilter
+          ).length;
+
+    const branchBreakdown = Array.from(new Set(filteredTasks.map((t) => t.branch)))
+      .sort()
+      .map((branch) => {
+        const list = filteredTasks.filter((t) => t.branch === branch);
+        const brDone = list.filter((t) => !isOpen(t)).length;
+        const brOver = list.filter(isOver).length;
+        return {
+          branch,
+          total: list.length,
+          done: brDone,
+          overdue: brOver,
+          pct: list.length ? Math.round((brDone / list.length) * 100) : 0,
+        };
+      });
+
+    return {
+      total,
+      done,
+      overdue,
+      inProg,
+      dueToday,
+      highCount,
+      medCount,
+      lowCount,
+      totalPoints,
+      totalProofs,
+      completionPct,
+      waitingOnSelected,
+      branchBreakdown,
+    };
+  }, [filteredTasks, empFilter, td]);
 
   const detailTask = useMemo(
     () => (detailTaskId ? myTasks.find((t) => t.taskId === detailTaskId) || null : null),
@@ -248,6 +474,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   };
 
   const openEditModal = (t: TaskDoc) => {
+    if (!canEditAnyTask) return;
     setEditTarget(t);
     setEditTitle(t.title);
     setEditBranch(t.branch);
@@ -262,6 +489,10 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
   const handleSaveEdit = async () => {
     if (!editTarget) return;
+    if (!canEditAnyTask) {
+      setEditErr('Only Auditor, Company Owner, or Developer can edit tasks.');
+      return;
+    }
     const cleanTitle = editTitle.trim();
     const cleanStages = editStages.filter(Boolean);
     if (!cleanTitle) {
@@ -339,6 +570,96 @@ export const TasksView: React.FC<TasksViewProps> = ({
     }
   };
 
+  const isWaConnected = whatsappStatus.status === 'connected';
+
+  const visiblePendingTasks = useMemo(
+    () => filteredTasks.filter((t) => t.stage < t.path.length && t.status !== 'closed'),
+    [filteredTasks]
+  );
+
+  const handleBellClick = async (task: TaskDoc) => {
+    setWaBusyTaskId(task.taskId);
+    try {
+      await onSendWhatsAppReminder(task);
+    } finally {
+      setWaBusyTaskId(null);
+    }
+  };
+
+  const handleBulkNotifyClick = async () => {
+    if (!canAccessWhatsApp || !isWaConnected || visiblePendingTasks.length === 0) return;
+    setBulkWaBusy(true);
+    try {
+      await onNotifyAllPending(visiblePendingTasks);
+    } finally {
+      setBulkWaBusy(false);
+    }
+  };
+
+  const renderWhatsAppBell = (t: TaskDoc) => {
+    if (!canAccessWhatsApp || !isOpen(t)) return null;
+    const assigneeName = t.path[t.stage] || '';
+    const resolved = resolveUserPhone(assigneeName, userPhoneLookup);
+    const isSent = sentTaskIds.has(t.taskId);
+    const isSending = waBusyTaskId === t.taskId || bulkWaBusy;
+
+    if (!isWaConnected) {
+      return (
+        <button
+          type="button"
+          className="wa-bell-btn is-disabled"
+          disabled
+          title="Connect WhatsApp in Workflow Builder first"
+          aria-label="Connect WhatsApp in Workflow Builder first"
+        >
+          <Bell size={14} />
+        </button>
+      );
+    }
+
+    if (!resolved.isReady) {
+      return (
+        <span
+          className="wa-bell-nophone"
+          title="Add mobile number in User management"
+          aria-label={`No mobile number for ${assigneeName || 'assignee'}. Add mobile number in User management.`}
+        >
+          <AlertTriangle size={13} />
+          <span>No Phone</span>
+        </span>
+      );
+    }
+
+    if (isSent) {
+      return (
+        <button
+          type="button"
+          className="wa-bell-btn is-sent"
+          disabled={isSending}
+          title={`Reminder sent to ${resolved.employeeName} (${formatWhatsAppPhoneDisplay(resolved.phone)}) · Click to resend`}
+          onClick={() => void handleBellClick(t)}
+        >
+          <Check size={14} />
+          <span>Sent</span>
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        className="wa-bell-btn"
+        disabled={isSending}
+        title={`Send WhatsApp reminder to ${resolved.employeeName} (${formatWhatsAppPhoneDisplay(resolved.phone)})`}
+        aria-label={`Send WhatsApp reminder to ${resolved.employeeName}`}
+        onClick={() => void handleBellClick(t)}
+      >
+        <Bell size={14} />
+        <span>{waBusyTaskId === t.taskId ? 'Sending...' : 'Remind'}</span>
+      </button>
+    );
+  };
+
   const renderCard = (t: TaskDoc, board: boolean) => {
     const open = isOpen(t);
     const futureDaily = isFutureDaily(t);
@@ -400,16 +721,47 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </div>
         ) : (
           <div className="tk-st">
-            {t.path.map((p, j) => (
-              <div
-                key={`${t.taskId}-${j}-${p}`}
-                className={`tk-s ${j < t.stage ? 'd' : j === t.stage && open ? 'c' : ''}`}
-                title={p}
-              >
-                <span className="tk-dot">{j < t.stage ? '\u2713' : initialsOf(p)}</span>
-                <span className="tk-nm">{p}</span>
-              </div>
-            ))}
+            {t.path.map((p, j) => {
+              const stageDone = j < t.stage;
+              const stageCurr = j === t.stage && open;
+              const matchedDir = dirByName[p] || dirByName[p.trim().toLowerCase()];
+              const rawPhoto = matchedDir?.photoUrl?.trim() || '';
+              const photoUrl = rawPhoto && !brokenPhotos[rawPhoto] ? rawPhoto : '';
+              return (
+                <div
+                  key={`${t.taskId}-${j}-${p}`}
+                  className={`tk-s ${stageDone ? 'd' : stageCurr ? 'c' : ''}`}
+                  title={p}
+                >
+                  <span className={`tk-dot${photoUrl ? ' has-photo' : ''}`}>
+                    {photoUrl ? (
+                      <>
+                        <img
+                          src={photoUrl}
+                          alt={p}
+                          className="tk-dot-img"
+                          onError={() =>
+                            setBrokenPhotos((prev) =>
+                              prev[photoUrl] ? prev : { ...prev, [photoUrl]: true }
+                            )
+                          }
+                        />
+                        {stageDone && (
+                          <span className="tk-dot-chk" aria-hidden="true">
+                            {'\u2713'}
+                          </span>
+                        )}
+                      </>
+                    ) : stageDone ? (
+                      '\u2713'
+                    ) : (
+                      initialsOf(p)
+                    )}
+                  </span>
+                  <span className="tk-nm">{p}</span>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -428,6 +780,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
             </div>
           )}
           <div className="tk-act">
+            {renderWhatsAppBell(t)}
             {canMarkDone && (
               <button
                 className="btn"
@@ -486,14 +839,93 @@ export const TasksView: React.FC<TasksViewProps> = ({
     ['done', 'Completed', ''],
   ];
 
+  const activeTabLabel =
+    tabsList.find(([key]) => key === filterTab)?.[1] || 'All tasks';
+
+  const handleDownloadTaskReport = async () => {
+    if (invalidDateRange) return;
+    const exportList = !hasAnyFilter && isDefaultTodayMode ? scopedTasks : filteredTasks;
+    const res = await downloadTaskReportExcel({
+      tasks: exportList,
+      directory,
+      actor: me,
+      filters: {
+        empFilter,
+        fromDate,
+        toDate,
+        branchFilter,
+        locFilter,
+        impFilter,
+        statusTabLabel: isDefaultTodayMode ? 'All tasks' : activeTabLabel,
+        search,
+      },
+    });
+    const dateDesc =
+      fromDate || toDate ? `${fromDate || 'start'} to ${toDate || 'open'}` : 'All dates';
+    onExportReport?.(
+      'tasks',
+      `${res.taskCount} tasks · Employee ${empFilter} · ${dateDesc}`
+    );
+  };
+
+  const handleDownloadAttendanceReport = async () => {
+    if (invalidDateRange) return;
+    let targetEmps: DirectoryEntry[] = [];
+    let empLabel = 'All Employees';
+
+    if (!canDownloadAllAttendance) {
+      targetEmps = [me];
+      empLabel = `${me.name} (${me.empId})`;
+    } else if (empFilter !== 'All') {
+      const matched = sortedDirectory.find((d) => d.name === empFilter);
+      if (matched) {
+        targetEmps = [matched];
+        empLabel = `${matched.name} (${matched.empId})`;
+      } else {
+        targetEmps = sortedDirectory;
+        empLabel = `All Employees (note: ${empFilter} not in directory)`;
+      }
+    } else {
+      targetEmps = sortedDirectory.length ? sortedDirectory : [me];
+      empLabel = 'All Employees';
+    }
+
+    const res = await downloadTeamAttendanceExcel({
+      employees: targetEmps,
+      attendance,
+      holidays,
+      settings,
+      fromDate,
+      toDate,
+      actor: me,
+      empFilterLabel: empLabel,
+    });
+    onExportReport?.('attendance', `${empLabel} (${res.from} to ${res.to})`);
+  };
+
   const switchView = (mode: 'list' | 'board') => {
     setViewMode(mode);
+    if (hasReportSelection) {
+      setPreferCardsWhenSelected(true);
+    }
     try {
       localStorage.setItem('kjtv', mode);
     } catch {
       // ignore
     }
   };
+
+  const showReportView = hasReportSelection && !preferCardsWhenSelected;
+
+  const selectionSummaryText = useMemo(() => {
+    const parts: string[] = [];
+    parts.push(empFilter === 'All' ? 'All employees' : `Employee: ${empFilter}`);
+    if (fromDate && toDate) parts.push(`${fromDate} to ${toDate}`);
+    else if (fromDate) parts.push(`From ${fromDate}`);
+    else if (toDate) parts.push(`Up to ${toDate}`);
+    else parts.push('All dates');
+    return parts.join(' · ');
+  }, [empFilter, fromDate, toDate]);
 
   const editBranchOptions = useMemo(
     () =>
@@ -518,24 +950,151 @@ export const TasksView: React.FC<TasksViewProps> = ({
           <h2>Tasks</h2>
           <div className="sub" id="tk-sub">
             {filteredTasks.length} of {myTasks.length} task{myTasks.length === 1 ? '' : 's'} shown
-            {canSeeAll ? ' · all branches' : ' · tasks you are on the path for'}
+            {isDefaultTodayMode
+              ? ` · Today (${defaultTodayTasks.length}) & pending overdue (${defaultOverdueTasks.length})`
+              : hasReportSelection
+                ? ` · ${selectionSummaryText}`
+                : canSeeAll
+                  ? ' · all branches'
+                  : ' · tasks you are on the path for'}
           </div>
         </div>
-        {canCreateTasks && (
-          <button className="btn" id="tk-new" type="button" onClick={() => onNavigate('flow')}>
-            + New task
+        <div className="tk-head-acts">
+          {canAccessWhatsApp && (
+            <button
+              className="wa-notify-all-btn"
+              id="tk-wa-notify-all"
+              type="button"
+              disabled={!isWaConnected || visiblePendingTasks.length === 0 || bulkWaBusy}
+              title={
+                !isWaConnected
+                  ? 'Connect WhatsApp in Workflow Builder first'
+                  : visiblePendingTasks.length === 0
+                  ? 'No pending tasks to notify'
+                  : `Send WhatsApp reminders for ${visiblePendingTasks.length} visible pending task${visiblePendingTasks.length === 1 ? '' : 's'}`
+              }
+              onClick={() => void handleBulkNotifyClick()}
+            >
+              <Bell size={15} />
+              <span>
+                {bulkWaBusy
+                  ? 'Notifying...'
+                  : `Notify All Pending${visiblePendingTasks.length > 0 ? ` (${visiblePendingTasks.length})` : ''}`}
+              </span>
+            </button>
+          )}
+          <button
+            className="btn g tk-dl-btn"
+            id="tk-dl-tasks"
+            type="button"
+            disabled={invalidDateRange}
+            title={
+              hasAnyFilter
+                ? 'Download filtered complete task report in Excel (.xlsx)'
+                : 'Download complete report for all tasks in Excel (.xlsx)'
+            }
+            onClick={handleDownloadTaskReport}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
+              <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
+            </svg>
+            <span>{hasAnyFilter ? 'Task Report (.xlsx)' : 'All Task Report (.xlsx)'}</span>
           </button>
-        )}
+          <button
+            className="btn g tk-dl-btn"
+            id="tk-dl-att"
+            type="button"
+            disabled={invalidDateRange}
+            title={
+              canDownloadAllAttendance
+                ? empFilter !== 'All'
+                  ? `Download ${empFilter} attendance report in Excel (.xlsx)`
+                  : 'Download attendance report for all employees in Excel (.xlsx)'
+                : 'Download your attendance report in Excel (.xlsx)'
+            }
+            onClick={handleDownloadAttendanceReport}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="17" rx="2" />
+              <path d="M8 2v4M16 2v4M3 10h18M9 15l2 2 4-4" />
+            </svg>
+            <span>
+              {canDownloadAllAttendance
+                ? empFilter !== 'All'
+                  ? 'Employee Attendance (.xlsx)'
+                  : 'All Attendance (.xlsx)'
+                : 'My Attendance (.xlsx)'}
+            </span>
+          </button>
+          {canCreateTasks && (
+            <button className="btn" id="tk-new" type="button" onClick={() => onNavigate('flow')}>
+              + New task
+            </button>
+          )}
+        </div>
       </div>
 
+      {canAccessWhatsApp && (
+        <div className="wa-view-tabs" role="tablist" aria-label="Tasks sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionTab === 'tasks'}
+            className={sectionTab === 'tasks' ? 'on' : ''}
+            onClick={() => setSectionTab('tasks')}
+          >
+            Task Queue
+            <span className="wa-tab-cnt">{myTasks.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionTab === 'dispatchLog'}
+            className={sectionTab === 'dispatchLog' ? 'on' : ''}
+            onClick={() => setSectionTab('dispatchLog')}
+          >
+            <MessageSquare size={14} />
+            WhatsApp Dispatch Log
+            <span className="wa-tab-cnt">{waQueue.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionTab === 'templates'}
+            className={sectionTab === 'templates' ? 'on' : ''}
+            onClick={() => setSectionTab('templates')}
+          >
+            <FileText size={14} />
+            Message Templates
+          </button>
+        </div>
+      )}
+
+      {canAccessWhatsApp && sectionTab === 'dispatchLog' ? (
+        <WhatsAppDispatchLog items={waQueue} />
+      ) : canAccessWhatsApp && sectionTab === 'templates' ? (
+        <WhatsAppTemplatesView
+          directory={directory}
+          branches={branches}
+          whatsappStatus={whatsappStatus}
+          userPhoneLookup={userPhoneLookup}
+          onNavigate={onNavigate}
+          onToast={onToast}
+        />
+      ) : (
+      <>
       <div className="tk-tabs" id="tk-tabs">
         {tabsList.map(([key, label, cls]) => (
           <button
             key={key}
             type="button"
-            className={`tk-tab ${cls} ${filterTab === key ? 'on' : ''}`}
+            className={`tk-tab ${cls} ${!isDefaultTodayMode && filterTab === key ? 'on' : ''}`}
             data-f={key}
-            onClick={() => setFilterTab(key)}
+            onClick={() => {
+              setDefaultTodayFocus(false);
+              setFilterTab(key);
+            }}
           >
             <b>{counts[key]}</b>
             <span>{label}</span>
@@ -552,6 +1111,55 @@ export const TasksView: React.FC<TasksViewProps> = ({
             placeholder="Task, person, branch"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <div>
+          <label htmlFor="tkemp">Employee</label>
+          <select
+            id="tkemp"
+            value={empFilter}
+            onChange={(e) => {
+              const next = e.target.value;
+              setEmpFilter(next);
+              if (next === 'All' && !fromDate && !toDate) {
+                setPreferCardsWhenSelected(false);
+              } else {
+                setPreferCardsWhenSelected(false);
+              }
+            }}
+          >
+            <option value="All">All employees</option>
+            {allEmployeeNames.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="tkfrom">From date</label>
+          <input
+            id="tkfrom"
+            type="date"
+            value={fromDate}
+            onChange={(e) => {
+              const next = e.target.value;
+              setFromDate(next);
+              setPreferCardsWhenSelected(false);
+            }}
+          />
+        </div>
+        <div>
+          <label htmlFor="tkto">To date</label>
+          <input
+            id="tkto"
+            type="date"
+            value={toDate}
+            onChange={(e) => {
+              const next = e.target.value;
+              setToDate(next);
+              setPreferCardsWhenSelected(false);
+            }}
           />
         </div>
         <div>
@@ -597,35 +1205,364 @@ export const TasksView: React.FC<TasksViewProps> = ({
             <option value="new">Newest first</option>
           </select>
         </div>
-        <div className="tk-vt" role="group" aria-label="View">
-          <button
-            type="button"
-            className={viewMode === 'list' ? 'on' : ''}
-            onClick={() => switchView('list')}
-          >
-            List
-          </button>
-          <button
-            type="button"
-            className={viewMode === 'board' ? 'on' : ''}
-            onClick={() => switchView('board')}
-          >
-            Board
-          </button>
+        <div className="tk-bar-acts">
+          {(hasAnyFilter || !defaultTodayFocus) && (
+            <button
+              type="button"
+              className="btn g tk-clear-btn"
+              onClick={clearAllFilters}
+            >
+              Reset
+            </button>
+          )}
+          <div className="tk-vt" role="group" aria-label="View">
+            <button
+              type="button"
+              className={!showReportView && viewMode === 'list' ? 'on' : ''}
+              onClick={() => switchView('list')}
+            >
+              List
+            </button>
+            <button
+              type="button"
+              className={!showReportView && viewMode === 'board' ? 'on' : ''}
+              onClick={() => switchView('board')}
+            >
+              Board
+            </button>
+            {hasReportSelection && (
+              <button
+                type="button"
+                className={showReportView ? 'on' : ''}
+                onClick={() => setPreferCardsWhenSelected(false)}
+              >
+                Report
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
+      {invalidDateRange && (
+        <div className="er tk-date-err">
+          From date ({fromDate}) cannot be later than To date ({toDate}). Adjust the date range to view and download the report.
+        </div>
+      )}
+
       <div id="tk-body">
-        {filteredTasks.length === 0 ? (
-          <div className="glass tk-empty">
-            <b>{myTasks.length ? 'No tasks match these filters.' : 'No tasks yet.'}</b>
-            <div className="sub" style={{ marginTop: 6 }}>
-              {myTasks.length
-                ? 'Clear the search or choose another tab.'
-                : canCreateTasks
-                ? 'Create one from the Workflow builder.'
-                : 'Tasks assigned to you will appear here.'}
+        {showReportView ? (
+          <section className="tk-report" aria-label="Complete task report">
+            <div className="tk-rep-head">
+              <div>
+                <h3>Complete Task Report</h3>
+                <div className="sub">
+                  {selectionSummaryText}
+                  {branchFilter !== 'All' ? ` · Branch: ${branchFilter}` : ''}
+                  {locFilter !== 'All' ? ` · Location: ${locFilter}` : ''}
+                  {impFilter !== 'All' ? ` · ${impFilter} priority` : ''}
+                  {' · '}
+                  {filteredTasks.length} task{filteredTasks.length === 1 ? '' : 's'} matched
+                </div>
+              </div>
+              <div className="tk-rep-head-acts">
+                <button
+                  type="button"
+                  className="btn g"
+                  onClick={handleDownloadTaskReport}
+                  disabled={invalidDateRange}
+                >
+                  Download Task Excel
+                </button>
+                <button
+                  type="button"
+                  className="btn g"
+                  onClick={handleDownloadAttendanceReport}
+                  disabled={invalidDateRange}
+                >
+                  {canDownloadAllAttendance
+                    ? empFilter !== 'All'
+                      ? 'Download Employee Attendance'
+                      : 'Download All Attendance'
+                    : 'Download My Attendance'}
+                </button>
+                <button
+                  type="button"
+                  className="btn g"
+                  onClick={clearAllFilters}
+                >
+                  Clear selection
+                </button>
+              </div>
             </div>
+
+            {/* 5 Executive Summary KPI Cards */}
+            <div className="tk-rep-kpis">
+              <div className="tk-rep-kpi">
+                <span className="tk-rep-kpi-lbl">Matched Tasks</span>
+                <b className="tk-rep-kpi-val">{reportSummary.total}</b>
+                <span className="tk-rep-kpi-sub">
+                  {reportSummary.highCount} High · {reportSummary.medCount} Med · {reportSummary.lowCount} Low
+                </span>
+              </div>
+              <div className="tk-rep-kpi">
+                <span className="tk-rep-kpi-lbl">Completed</span>
+                <b className="tk-rep-kpi-val ok">{reportSummary.done}</b>
+                <span className="tk-rep-kpi-sub">
+                  {reportSummary.completionPct}% completion rate
+                </span>
+              </div>
+              <div className="tk-rep-kpi">
+                <span className="tk-rep-kpi-lbl">In Progress</span>
+                <b className="tk-rep-kpi-val">{reportSummary.inProg}</b>
+                <span className="tk-rep-kpi-sub">
+                  {empFilter !== 'All'
+                    ? `${reportSummary.waitingOnSelected} waiting on ${empFilter}`
+                    : `${reportSummary.dueToday} due today`}
+                </span>
+              </div>
+              <div className="tk-rep-kpi">
+                <span className="tk-rep-kpi-lbl">Overdue</span>
+                <b className={`tk-rep-kpi-val ${reportSummary.overdue > 0 ? 'late' : ''}`}>
+                  {reportSummary.overdue}
+                </b>
+                <span className="tk-rep-kpi-sub">
+                  {reportSummary.overdue === 0 ? 'All on schedule' : 'Needs attention'}
+                </span>
+              </div>
+              <div className="tk-rep-kpi">
+                <span className="tk-rep-kpi-lbl">Weight &amp; Proofs</span>
+                <b className="tk-rep-kpi-val">{reportSummary.totalPoints} pts</b>
+                <span className="tk-rep-kpi-sub">
+                  {reportSummary.totalProofs} proof file{reportSummary.totalProofs === 1 ? '' : 's'} attached
+                </span>
+              </div>
+            </div>
+
+            {filteredTasks.length === 0 ? (
+              <div className="glass tk-empty">
+                <b>
+                  {invalidDateRange
+                    ? 'Invalid date range selected.'
+                    : 'No tasks match the selected employee or date range.'}
+                </b>
+                <div className="sub" style={{ marginTop: 6 }}>
+                  {invalidDateRange
+                    ? 'Set From date on or before To date.'
+                    : 'Adjust the Employee or Date filters, or clear selection to return to the standard task view.'}
+                </div>
+              </div>
+            ) : (
+              <div className="tk-rep-card">
+                <div className="tk-rep-table-wrap">
+                  <table className="tk-rep-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Task</th>
+                        <th>Branch / Location</th>
+                        <th>Priority</th>
+                        <th>Status &amp; Due</th>
+                        <th>Stage &amp; Owner</th>
+                        {empFilter !== 'All' && <th>Employee Role</th>}
+                        <th>Approval Path</th>
+                        <th>Proofs &amp; Notes</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredTasks.map((t, idx) => {
+                        const open = isOpen(t);
+                        const over = isOver(t);
+                        const futureDaily = isFutureDaily(t);
+                        const canMarkDone =
+                          open && !futureDaily && (t.path[t.stage] === me.name || canSeeAll);
+                        const createdDate = t.createdAt ? localDateStr(t.createdAt.toDate()) : '-';
+                        const statusText = !open
+                          ? 'Completed'
+                          : over
+                            ? `Overdue (${-dueDaysDelta(t) > 0 ? `${-dueDaysDelta(t)}d` : 'today'})`
+                            : t.dueAt === td
+                              ? 'Due today'
+                              : futureDaily
+                                ? 'Scheduled'
+                                : 'In progress';
+                        const statusCls = !open
+                          ? 'ok'
+                          : over
+                            ? 'late'
+                            : t.dueAt === td
+                              ? 'warn'
+                              : 'prog';
+                        const isBusy = busyTaskId === t.taskId;
+
+                        return (
+                          <tr key={t.taskId} className={over ? 'is-over' : ''}>
+                            <td className="num">{idx + 1}</td>
+                            <td className="tk-rep-task-cell">
+                              <button
+                                type="button"
+                                className="tk-rep-title"
+                                onClick={() => openDetailModal(t)}
+                              >
+                                {t.title}
+                              </button>
+                              <div className="tk-rep-sub">
+                                Created {createdDate}
+                                {t.createdBy ? ` · by ${t.createdBy}` : ''}
+                                {t.repeatMode === 'daily'
+                                  ? ` · Daily${t.dueTime ? ` (${t.dueTime})` : ''}`
+                                  : ''}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="tk-rep-strong">{t.branch}</div>
+                              <div className="tk-rep-sub">{t.location}</div>
+                            </td>
+                            <td className="num">
+                              <span className={`tk-rep-pri p-${t.priority}`}>
+                                {t.priority} · {WEIGHTS[t.priority]}pt
+                              </span>
+                            </td>
+                            <td className="num">
+                              <div className={`tk-rep-st ${statusCls}`}>{statusText}</div>
+                              <div className="tk-rep-sub">
+                                Due {t.dueAt}
+                                {t.dueTime ? ` · ${t.dueTime}` : ''}
+                              </div>
+                            </td>
+                            <td>
+                              {open ? (
+                                <>
+                                  <div className="tk-rep-strong">
+                                    Stage {t.stage + 1}/{t.path.length}
+                                  </div>
+                                  <div className="tk-rep-sub">
+                                    Waiting on <b>{t.path[t.stage] || '-'}</b>
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="tk-rep-st ok">
+                                    {t.path.length}/{t.path.length} Signed off
+                                  </div>
+                                  <div className="tk-rep-sub">Closed</div>
+                                </>
+                              )}
+                            </td>
+                            {empFilter !== 'All' && (
+                              <td>
+                                <div className="tk-rep-sub tk-rep-emp-role">
+                                  {getTaskStageRoleForEmployee(t, empFilter)}
+                                </div>
+                              </td>
+                            )}
+                            <td className="tk-rep-path-cell">
+                              <div className="tk-rep-path">
+                                {t.path.map((p, sIdx) => (
+                                  <span
+                                    key={`${t.taskId}-rp-${sIdx}`}
+                                    className={
+                                      !open || sIdx < t.stage
+                                        ? 'done'
+                                        : sIdx === t.stage
+                                          ? 'curr'
+                                          : 'wait'
+                                    }
+                                  >
+                                    {sIdx > 0 ? ' → ' : ''}
+                                    {p}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="num">
+                              <div>
+                                {t.proofs?.length || 0} proof
+                                {(t.proofs?.length || 0) === 1 ? '' : 's'}
+                              </div>
+                              {t.lastSendBackReason && (
+                                <div className="tk-rep-note" title={t.lastSendBackReason}>
+                                  Sent back: {t.lastSendBackReason}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <div className="tk-rep-row-acts">
+                                {renderWhatsAppBell(t)}
+                                <button
+                                  type="button"
+                                  className="btn g"
+                                  onClick={() => openDetailModal(t)}
+                                >
+                                  Details
+                                </button>
+                                {canMarkDone && (
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    disabled={isBusy}
+                                    onClick={() => handleAdvance(t)}
+                                  >
+                                    Mark done
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {reportSummary.branchBreakdown.length > 0 && (
+                  <div className="tk-rep-foot">
+                    <div className="tk-rep-branches">
+                      <span>Branch summary:</span>
+                      {reportSummary.branchBreakdown.map((b) => (
+                        <span key={b.branch} className="tk-rep-br-item">
+                          <b>{b.branch}</b> {b.done}/{b.total} ({b.pct}%)
+                          {b.overdue > 0 ? ` · ${b.overdue} overdue` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        ) : filteredTasks.length === 0 ? (
+          <div className="glass tk-empty">
+            <b>
+              {isDefaultTodayMode && myTasks.length > 0
+                ? 'No tasks due today or overdue.'
+                : myTasks.length
+                  ? 'No tasks match these filters.'
+                  : 'No tasks yet.'}
+            </b>
+            <div className="sub" style={{ marginTop: 6 }}>
+              {isDefaultTodayMode && myTasks.length > 0
+                ? 'Select any filter or tab above to view upcoming or completed tasks.'
+                : myTasks.length
+                  ? 'Clear the search or choose another tab.'
+                  : canCreateTasks
+                    ? 'Create one from the Workflow builder.'
+                    : 'Tasks assigned to you will appear here.'}
+            </div>
+            {isDefaultTodayMode && myTasks.length > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn g"
+                  onClick={() => {
+                    setDefaultTodayFocus(false);
+                    setFilterTab('all');
+                  }}
+                >
+                  View all {myTasks.length} tasks
+                </button>
+              </div>
+            )}
           </div>
         ) : viewMode === 'board' ? (
           <div className="tk-board">
@@ -651,10 +1588,61 @@ export const TasksView: React.FC<TasksViewProps> = ({
               </div>
             ))}
           </div>
+        ) : isDefaultTodayMode ? (
+          <div className="tk-default-sections">
+            <section className="tk-sec-group" aria-label="Today's tasks">
+              <div className="tk-sec-hd">
+                <div className="tk-sec-title">
+                  <span className="tk-sec-dot today" aria-hidden="true" />
+                  <h3>Today&apos;s Tasks</h3>
+                  <span className="tk-sec-date">{td}</span>
+                  <span className="tk-sec-cnt">{defaultTodayTasks.length}</span>
+                </div>
+                {myTasks.length > filteredTasks.length && (
+                  <button
+                    type="button"
+                    className="tk-sec-all-link"
+                    onClick={() => {
+                      setDefaultTodayFocus(false);
+                      setFilterTab('all');
+                    }}
+                  >
+                    Show all {myTasks.length} tasks &rarr;
+                  </button>
+                )}
+              </div>
+              {defaultTodayTasks.length > 0 ? (
+                <div className="tk-list">
+                  {defaultTodayTasks.map((t) => renderCard(t, false))}
+                </div>
+              ) : (
+                <div className="glass tk-sec-empty">No tasks scheduled for today.</div>
+              )}
+            </section>
+
+            <section className="tk-sec-group" aria-label="Pending overdue tasks">
+              <div className="tk-sec-hd">
+                <div className="tk-sec-title">
+                  <span className="tk-sec-dot over" aria-hidden="true" />
+                  <h3>Pending Overdue Tasks</h3>
+                  <span className="tk-sec-cnt over">{defaultOverdueTasks.length}</span>
+                </div>
+              </div>
+              {defaultOverdueTasks.length > 0 ? (
+                <div className="tk-list">
+                  {defaultOverdueTasks.map((t) => renderCard(t, false))}
+                </div>
+              ) : (
+                <div className="glass tk-sec-empty">No pending overdue tasks.</div>
+              )}
+            </section>
+          </div>
         ) : (
           <div className="tk-list">{filteredTasks.map((t) => renderCard(t, false))}</div>
         )}
       </div>
+      </>
+      )}
 
       {/* Send Back Modal (Requires Reason per Blueprint) */}
       {sendBackTarget && (
