@@ -23,6 +23,7 @@ import {
   updateOwnFirebasePassword,
 } from '../firebase';
 import {
+  ALL_AUDIT_CATEGORIES,
   AttendanceRecord,
   AttendanceSettings,
   AuditCategory,
@@ -167,7 +168,8 @@ export function subscribeOrgData(
 }
 
 export function subscribeAuditLog(
-  onAuditLog: (items: AuditLogEntry[]) => void
+  onAuditLog: (items: AuditLogEntry[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(collection(db, 'auditLog'), where('orgId', '==', ORG_ID));
   return onSnapshot(
@@ -176,7 +178,8 @@ export function subscribeAuditLog(
       onAuditLog(snap.docs.map((d) => d.data() as AuditLogEntry));
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'auditLog');
+      console.error('Audit log subscription error:', err);
+      onError?.(err instanceof Error ? err : new Error(String(err)));
     }
   );
 }
@@ -301,6 +304,8 @@ export function subscribeCalendarTodos(
   );
 }
 
+const VALID_AUDIT_CATEGORY_SET = new Set<string>(ALL_AUDIT_CATEGORIES);
+
 export async function logAuditEvent(params: {
   actor: string;
   actorUserId: string;
@@ -313,23 +318,52 @@ export async function logAuditEvent(params: {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
   const logId = randomId('log');
-  const path = `auditLog/${logId}`;
+  const safeActor = String(params.actor ?? '').trim().slice(0, 100) || 'Unknown User';
+  const safeActorUserId = String(params.actorUserId ?? '').trim().slice(0, 40);
+  const safeCategory: AuditCategory = VALID_AUDIT_CATEGORY_SET.has(params.category)
+    ? params.category
+    : 'System';
+  const safeAction = String(params.action ?? '').trim().slice(0, 500) || 'performed action';
+  const safeTarget = String(params.target ?? '').trim().slice(0, 160);
+  const safeBefore = String(params.before ?? '').trim().slice(0, 500);
+  const safeAfter = String(params.after ?? '').trim().slice(0, 500);
+
+  const payload = {
+    logId,
+    actor: safeActor,
+    actorUserId: safeActorUserId,
+    actorUid: uid,
+    category: safeCategory,
+    action: safeAction,
+    target: safeTarget,
+    before: safeBefore,
+    after: safeAfter,
+    orgId: ORG_ID,
+    at: serverTimestamp(),
+  };
+
   try {
-    await setDoc(doc(db, 'auditLog', logId), {
-      logId,
-      actor: params.actor.slice(0, 100) || '-',
-      actorUserId: (params.actorUserId || '').slice(0, 40),
-      actorUid: uid,
-      category: params.category,
-      action: params.action.slice(0, 500),
-      target: (params.target || '').slice(0, 160),
-      before: (params.before || '').slice(0, 500),
-      after: (params.after || '').slice(0, 500),
-      orgId: ORG_ID,
-      at: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    await setDoc(doc(db, 'auditLog', logId), payload);
+  } catch (firstErr) {
+    // Retry once on transient network/latency error without breaking the user's primary action
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    try {
+      const retryUid = auth.currentUser?.uid;
+      if (!retryUid) return;
+      await setDoc(doc(db, 'auditLog', logId), {
+        ...payload,
+        actorUid: retryUid,
+        at: serverTimestamp(),
+      });
+    } catch (retryErr) {
+      console.error('Audit log write failed:', {
+        logId,
+        category: safeCategory,
+        action: safeAction,
+        firstErr,
+        retryErr,
+      });
+    }
   }
 }
 
@@ -1675,15 +1709,17 @@ export async function saveAttendanceSettings(
   if (prev.gr !== next.gr) {
     changes.push(`grace ${prev.gr} to ${next.gr} min`);
   }
-  if (changes.length) {
-    await logAuditEvent({
-      actor: actor.name,
-      actorUserId: actor.empId,
-      category: 'Attendance',
-      action: `changed attendance settings: ${changes.join('; ')}`,
-      target: 'settings/attendance',
-    });
-  }
+  await logAuditEvent({
+    actor: actor.name,
+    actorUserId: actor.empId,
+    category: 'Attendance',
+    action: changes.length
+      ? `changed attendance settings: ${changes.join('; ')}`
+      : `saved attendance settings (shift ${next.st}-${next.en}, grace ${next.gr} min)`,
+    target: 'settings/attendance',
+    before: `shift ${prev.st}-${prev.en}, grace ${prev.gr}m, days [${prev.wd.join(',')}]`,
+    after: `shift ${next.st}-${next.en}, grace ${next.gr}m, days [${next.wd.join(',')}]`,
+  });
 }
 
 export async function addHolidayRecord(params: {
@@ -2351,8 +2387,10 @@ export async function updateOwnProfile(params: {
     actor: cleanName,
     actorUserId: params.me.empId,
     category: 'User',
-    action: `updated @${params.me.empId}: profile details`,
+    action: `updated @${params.me.empId}: profile details (name: ${cleanName}${params.designation.trim() ? `, designation: ${params.designation.trim()}` : ''}${normalizedPhone ? `, phone: ${normalizedPhone}` : ''})`,
     target: params.me.empId,
+    before: `${params.me.name}${params.me.designation ? ` | ${params.me.designation}` : ''}`,
+    after: `${cleanName}${params.designation.trim() ? ` | ${params.designation.trim()}` : ''}${normalizedPhone ? ` | ${normalizedPhone}` : ''}`,
   });
 }
 
@@ -2584,10 +2622,10 @@ export async function createSharedFolderRecord(params: {
   void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
-    category: 'Upload',
+    category: 'Share',
     action: `created shared folder "${cleanName}" (${params.accessScope} access, Firebase Storage)`,
     target: folderId,
-  }).catch(() => {});
+  });
 
   return folderId;
 }
@@ -2633,12 +2671,12 @@ export async function updateSharedFolderRecord(params: {
   void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
-    category: 'Upload',
+    category: 'Share',
     action: `updated shared folder "${cleanName}" (access: ${params.accessScope})`,
     target: params.folder.folderId,
     before: `${params.folder.name} (${params.folder.accessScope})`,
     after: `${cleanName} (${params.accessScope})`,
-  }).catch(() => {});
+  });
 }
 
 export async function deleteSharedFolderRecord(params: {
@@ -2798,12 +2836,12 @@ export async function updateSharedFileRecord(params: {
   void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
-    category: 'Upload',
+    category: 'Share',
     action: `updated shared file "${cleanName}" (${params.category} · access: ${params.accessScope})`,
     target: params.file.fileId,
     before: `${params.file.name} (${params.file.accessScope})`,
     after: `${cleanName} (${params.accessScope})`,
-  }).catch(() => {});
+  });
 }
 
 export async function deleteSharedFileRecord(params: {
@@ -2958,6 +2996,14 @@ export async function createCalendarTodo(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+  await logAuditEvent({
+    actor: params.actor.name,
+    actorUserId: params.actor.empId,
+    category: 'Calendar',
+    action: `added calendar sticky-note to-do for ${params.date.slice(0, 10)}: "${cleanText}"`,
+    target: todoId,
+    after: `${params.date.slice(0, 10)} · ${cleanText}`,
+  });
   return todoId;
 }
 
@@ -2967,23 +3013,32 @@ export async function updateCalendarTodo(params: {
   done?: boolean;
   color?: TodoNoteColor;
   date?: string;
+  actor?: DirectoryEntry;
 }): Promise<void> {
   const payload: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
   };
+  const changes: string[] = [];
   if (typeof params.text === 'string') {
     const clean = params.text.trim().slice(0, 240);
     if (!clean) throw new Error('To-do text cannot be empty.');
     payload.text = clean;
+    if (clean !== params.todo.text) changes.push(`text updated to "${clean}"`);
   }
   if (typeof params.done === 'boolean') {
     payload.done = params.done;
+    if (params.done !== params.todo.done) {
+      changes.push(params.done ? 'marked completed' : 'reopened');
+    }
   }
   if (params.color) {
     payload.color = params.color;
+    if (params.color !== params.todo.color) changes.push(`color changed to ${params.color}`);
   }
   if (params.date) {
-    payload.date = params.date.slice(0, 10);
+    const cleanDate = params.date.slice(0, 10);
+    payload.date = cleanDate;
+    if (cleanDate !== params.todo.date) changes.push(`moved to ${cleanDate}`);
   }
   const path = `calendarTodos/${params.todo.todoId}`;
   try {
@@ -2991,15 +3046,44 @@ export async function updateCalendarTodo(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+
+  const actorName = params.actor?.name || params.todo.employeeName || 'User';
+  const actorEmpId = params.actor?.empId || params.todo.empId || '';
+  void logAuditEvent({
+    actor: actorName,
+    actorUserId: actorEmpId,
+    category: 'Calendar',
+    action: `updated calendar to-do "${params.todo.text}" (${params.todo.date})${changes.length ? ` · ${changes.join('; ')}` : ''}`,
+    target: params.todo.todoId,
+    before: `${params.todo.date} | ${params.todo.done ? 'done' : 'open'} | ${params.todo.text}`,
+    after: `${(payload.date as string) || params.todo.date} | ${(typeof payload.done === 'boolean' ? payload.done : params.todo.done) ? 'done' : 'open'} | ${(payload.text as string) || params.todo.text}`,
+  });
 }
 
-export async function deleteCalendarTodo(todoId: string): Promise<void> {
+export async function deleteCalendarTodo(
+  todoId: string,
+  meta?: { todo?: CalendarTodo; actor?: DirectoryEntry }
+): Promise<void> {
   const path = `calendarTodos/${todoId}`;
   try {
     await deleteDoc(doc(db, 'calendarTodos', todoId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+
+  const actorName = meta?.actor?.name || meta?.todo?.employeeName || 'User';
+  const actorEmpId = meta?.actor?.empId || meta?.todo?.empId || '';
+  void logAuditEvent({
+    actor: actorName,
+    actorUserId: actorEmpId,
+    category: 'Delete',
+    action: meta?.todo
+      ? `deleted calendar to-do "${meta.todo.text}" (${meta.todo.date})`
+      : `deleted calendar to-do ${todoId}`,
+    target: todoId,
+    before: meta?.todo ? `${meta.todo.date} · ${meta.todo.text}` : todoId,
+    after: 'deleted',
+  });
 }
 
 // ===== SUPPORT TICKETS =====
@@ -3218,15 +3302,30 @@ export async function updateSupportTicket(params: {
   }
 
   const key = `KEJ-${ticket.ticketNumber}`;
+  const derivedChanges: string[] = [];
   if (logMessage) {
-    await logAuditEvent({
-      actor: actor.name,
-      actorUserId: actor.empId,
-      category: 'Ticket',
-      action: `updated ${key} "${ticket.title}" · ${logMessage}`,
-      target: ticket.ticketId,
-    }).catch(() => {});
+    derivedChanges.push(logMessage);
+  } else {
+    if (patch.status && patch.status !== ticket.status) derivedChanges.push(`status ${ticket.status} → ${patch.status}`);
+    if (patch.pri && patch.pri !== ticket.pri) derivedChanges.push(`priority ${ticket.pri} → ${patch.pri}`);
+    if (typeof patch.assignee === 'string' && patch.assignee !== ticket.assignee) {
+      derivedChanges.push(`assignee ${ticket.assignee || 'Unassigned'} → ${patch.assignee || 'Unassigned'}`);
+    }
+    if (typeof patch.title === 'string' && patch.title !== ticket.title) derivedChanges.push('summary updated');
+    if (typeof patch.desc === 'string' && patch.desc !== ticket.desc) derivedChanges.push('description updated');
+    if (Array.isArray(patch.subs)) derivedChanges.push('subtasks updated');
+    if (Array.isArray(patch.comments)) derivedChanges.push('comments updated');
+    if (Array.isArray(patch.labels)) derivedChanges.push('labels updated');
   }
+  await logAuditEvent({
+    actor: actor.name,
+    actorUserId: actor.empId,
+    category: 'Ticket',
+    action: `updated ${key} "${ticket.title}"${derivedChanges.length ? ` · ${derivedChanges.join('; ')}` : ''}`,
+    target: ticket.ticketId,
+    before: patch.status ? `status: ${ticket.status}` : patch.assignee !== undefined ? `assignee: ${ticket.assignee || 'none'}` : '',
+    after: patch.status ? `status: ${patch.status}` : patch.assignee !== undefined ? `assignee: ${patch.assignee || 'none'}` : '',
+  });
 
   if (
     typeof patch.assignee === 'string' &&

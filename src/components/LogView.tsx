@@ -1,8 +1,17 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AuditCategory, AuditLogEntry, DirectoryEntry, WhatsAppQueueItem } from '../types';
-import { ResetDataResult, ResetDataScope } from '../services/firestoreService';
-import { dayOffset, fmtTimestamp } from '../utils/crypto';
+import {
+  ALL_AUDIT_CATEGORIES,
+  AuditLogEntry,
+  DirectoryEntry,
+  WhatsAppQueueItem,
+} from '../types';
+import {
+  logAuditEvent,
+  ResetDataResult,
+  ResetDataScope,
+} from '../services/firestoreService';
+import { dayOffset, fmtTimestamp, todayStr } from '../utils/crypto';
 import { WhatsAppDispatchLog } from './WhatsAppDispatchLog';
 
 interface LogViewProps {
@@ -18,18 +27,9 @@ interface LogViewProps {
   onResetData: (scope: ResetDataScope) => Promise<ResetDataResult>;
 }
 
-const LOG_CATEGORIES: AuditCategory[] = [
-  'Sign-in',
-  'Task',
-  'User',
-  'Delete',
-  'Attendance',
-  'Role',
-  'Security',
-  'Export',
-  'Upload',
-  'Ticket',
-];
+const LOG_CATEGORIES = ALL_AUDIT_CATEGORIES;
+
+type RangePreset = 'all' | 'today' | '7d' | '30d' | 'custom';
 
 export const LogView: React.FC<LogViewProps> = ({
   me,
@@ -39,8 +39,10 @@ export const LogView: React.FC<LogViewProps> = ({
   onResetData,
 }) => {
   const [logTab, setLogTab] = useState<'activity' | 'whatsapp'>('activity');
-  const [fromDate, setFromDate] = useState(() => dayOffset(30));
-  const [toDate, setToDate] = useState(() => dayOffset(0));
+  // Default to All Time so no records are ever hidden on load
+  const [rangePreset, setRangePreset] = useState<RangePreset>('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [userFilter, setUserFilter] = useState('All');
   const [catFilter, setCatFilter] = useState('All');
   const [grepText, setGrepText] = useState('');
@@ -70,24 +72,69 @@ export const LogView: React.FC<LogViewProps> = ({
   );
 
   const userOptions = useMemo(
-    () => ['All', ...Array.from(new Set(normalized.map((e) => e.actor)))],
+    () => [
+      'All',
+      ...Array.from(new Set(normalized.map((e) => e.actor).filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b)
+      ),
+    ],
     [normalized]
   );
 
+  const applyRangePreset = (preset: Exclude<RangePreset, 'custom'>) => {
+    setRangePreset(preset);
+    setLimit(200);
+    if (preset === 'all') {
+      setFromDate('');
+      setToDate('');
+    } else if (preset === 'today') {
+      const td = todayStr();
+      setFromDate(td);
+      setToDate(td);
+    } else if (preset === '7d') {
+      setFromDate(dayOffset(7));
+      setToDate(todayStr());
+    } else if (preset === '30d') {
+      setFromDate(dayOffset(30));
+      setToDate(todayStr());
+    }
+  };
+
+  const resetLogFilters = () => {
+    setRangePreset('all');
+    setFromDate('');
+    setToDate('');
+    setUserFilter('All');
+    setCatFilter('All');
+    setGrepText('');
+    setLimit(200);
+  };
+
+  const hasActiveFilters = Boolean(
+    fromDate || toDate || userFilter !== 'All' || catFilter !== 'All' || grepText.trim()
+  );
+
   const filtered = useMemo(() => {
+    const td = todayStr();
     const a = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : 0;
-    const b = toDate ? new Date(`${toDate}T23:59:59.999`).getTime() : Infinity;
+    // Never clip live server timestamps when toDate is empty or today (prevents clock-skew / midnight hiding)
+    const b =
+      !toDate || toDate >= td
+        ? Infinity
+        : new Date(`${toDate}T23:59:59.999`).getTime();
     const q = grepText.trim().toLowerCase();
 
     return normalized
-      .filter(
-        (e) =>
-          e.tsMs >= a &&
-          e.tsMs <= b &&
-          (userFilter === 'All' || e.actor === userFilter) &&
-          (catFilter === 'All' || e.category === catFilter) &&
-          (!q || `${e.actor} ${e.actorUserId} ${e.category} ${e.action}`.toLowerCase().includes(q))
-      )
+      .filter((e) => {
+        if (e.tsMs < a || e.tsMs > b) return false;
+        if (userFilter !== 'All' && e.actor !== userFilter) return false;
+        if (catFilter !== 'All' && e.category !== catFilter) return false;
+        if (q) {
+          const hay = `${e.actor} ${e.actorUserId} ${e.category} ${e.action} ${e.target || ''} ${e.before || ''} ${e.after || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
       .sort((x, y) => y.tsMs - x.tsMs);
   }, [normalized, fromDate, toDate, userFilter, catFilter, grepText]);
 
@@ -102,14 +149,41 @@ export const LogView: React.FC<LogViewProps> = ({
   const deletedCount = filtered.filter((e) => e.category === 'Delete').length;
 
   const handleExportCsv = () => {
-    const q = (v: string) => `"${String(v).replace(/"/g, '""')}"`;
+    const q = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const csv = [
-      'Time,User,User ID,Type,What happened',
+      'Time,User,User ID,Type,What happened,Target,Before,After',
       ...filtered.map((e) =>
-        [fmtTimestamp(e.tsMs), e.actor, e.actorUserId, e.category, e.action].map(q).join(',')
+        [
+          fmtTimestamp(e.tsMs),
+          e.actor,
+          e.actorUserId,
+          e.category,
+          e.action,
+          e.target || '',
+          e.before || '',
+          e.after || '',
+        ]
+          .map(q)
+          .join(',')
       ),
     ].join('\n');
     setCsvText(csv);
+
+    // Trigger direct .csv file download
+    try {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `KEJMIN-Activity-Log-${todayStr()}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch {
+      // ignore download fallback
+    }
+
     setTimeout(() => {
       csvRef.current?.select();
       try {
@@ -118,6 +192,14 @@ export const LogView: React.FC<LogViewProps> = ({
         // ignore
       }
     }, 50);
+
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Export',
+      action: `exported Activity Log CSV (${filtered.length} record${filtered.length === 1 ? '' : 's'})`,
+      target: 'auditLog',
+    });
   };
 
   const openResetModal = () => {
@@ -197,7 +279,7 @@ export const LogView: React.FC<LogViewProps> = ({
           onClick={() => setLogTab('activity')}
         >
           Activity Log
-          <span className="wa-tab-cnt">{filtered.length}</span>
+          <span className="wa-tab-cnt">{normalized.length}</span>
         </button>
         <button
           type="button"
@@ -216,13 +298,37 @@ export const LogView: React.FC<LogViewProps> = ({
       ) : (
       <div className="term">
         <div className="tbar">
-          <span>kejmin-ops: activity log · developer only · read only</span>
+          <span>kejmin-ops: full activity audit log · developer only · live synced</span>
           <span id="lgk">
-            {filtered.length} line{filtered.length === 1 ? '' : 's'}
+            {filtered.length === normalized.length
+              ? `${normalized.length} total record${normalized.length === 1 ? '' : 's'}`
+              : `${filtered.length} of ${normalized.length} record${normalized.length === 1 ? '' : 's'}`}
           </span>
         </div>
 
         <div className="tfl">
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <label>--range</label>
+            <div style={{ display: 'flex', gap: 5 }}>
+              {(
+                [
+                  ['all', 'all'],
+                  ['today', 'today'],
+                  ['7d', '7d'],
+                  ['30d', '30d'],
+                ] as Array<[Exclude<RangePreset, 'custom'>, string]>
+              ).map(([presetKey, label]) => (
+                <button
+                  key={presetKey}
+                  type="button"
+                  className={`tbtn${rangePreset === presetKey ? ' on' : ''}`}
+                  onClick={() => applyRangePreset(presetKey)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div>
             <label htmlFor="lgf1">--from</label>
             <input
@@ -231,6 +337,7 @@ export const LogView: React.FC<LogViewProps> = ({
               value={fromDate}
               onChange={(e) => {
                 setFromDate(e.target.value);
+                setRangePreset('custom');
                 setLimit(200);
               }}
             />
@@ -243,6 +350,7 @@ export const LogView: React.FC<LogViewProps> = ({
               value={toDate}
               onChange={(e) => {
                 setToDate(e.target.value);
+                setRangePreset('custom');
                 setLimit(200);
               }}
             />
@@ -274,7 +382,7 @@ export const LogView: React.FC<LogViewProps> = ({
                 setLimit(200);
               }}
             >
-              <option value="All">All</option>
+              <option value="All">All ({LOG_CATEGORIES.length})</option>
               {LOG_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
@@ -286,7 +394,7 @@ export const LogView: React.FC<LogViewProps> = ({
             <label htmlFor="lgfq">grep</label>
             <input
               id="lgfq"
-              placeholder="task, user, action"
+              placeholder="user, action, target, change"
               value={grepText}
               onChange={(e) => {
                 setGrepText(e.target.value);
@@ -295,6 +403,11 @@ export const LogView: React.FC<LogViewProps> = ({
             />
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {hasActiveFilters && (
+              <button className="tbtn" type="button" onClick={resetLogFilters}>
+                clear filters
+              </button>
+            )}
             <button className="tbtn" id="lgex" type="button" onClick={handleExportCsv}>
               export csv
             </button>
@@ -312,11 +425,12 @@ export const LogView: React.FC<LogViewProps> = ({
 
         <div className="tbody">
           <div className="pr" id="lgp">
-            <span>{who}</span>:<i>~</i>$ sort -r activity.log | head -n{' '}
+            <span>{who}</span>:<i>~</i>$ tail -f activity.log | sort -r | head -n{' '}
             {Math.min(limit, filtered.length)}
           </div>
           <div className="sm" id="lgs">
-            # {filtered.length} event{filtered.length === 1 ? '' : 's'} · {uniqueUsers} user
+            # {filtered.length} of {normalized.length} total event
+            {normalized.length === 1 ? '' : 's'} · {uniqueUsers} user
             {uniqueUsers === 1 ? '' : 's'} · {todayCount} today · {deletedCount} deleted · newest
             first
           </div>
@@ -324,20 +438,36 @@ export const LogView: React.FC<LogViewProps> = ({
           <div id="lgt">
             {shown.length === 0 ? (
               <div className="sm">
-                No events match these filters. Actions people take from now on will appear here.
+                {normalized.length === 0
+                  ? 'No activity events have been recorded yet. Every user action across the app will appear here live.'
+                  : 'No events match these filters. Click "clear filters" to view all recorded activity.'}
               </div>
             ) : (
-              shown.map((e) => (
-                <div key={e.logId} className="ln">
-                  <span className="tm">{fmtTimestamp(e.tsMs)}</span>
-                  <span className="us">
-                    {e.actor}
-                    {e.actorUserId ? <span className="tm"> @{e.actorUserId}</span> : null}
-                  </span>
-                  <span className={`ty c-${e.category}`}>{e.category.toUpperCase()}</span>
-                  <span className="tx">{e.action}</span>
-                </div>
-              ))
+              shown.map((e) => {
+                const hasDiff = Boolean(e.before || e.after);
+                const hasTarget = Boolean(e.target && !e.action.includes(e.target));
+                return (
+                  <div key={e.logId} className="ln">
+                    <span className="tm">{fmtTimestamp(e.tsMs)}</span>
+                    <span className="us">
+                      {e.actor}
+                      {e.actorUserId ? <span className="tm"> @{e.actorUserId}</span> : null}
+                    </span>
+                    <span className={`ty c-${e.category}`}>{e.category.toUpperCase()}</span>
+                    <span className="tx">
+                      {e.action}
+                      {(hasDiff || hasTarget) && (
+                        <span className="ln-meta">
+                          {hasTarget ? ` [${e.target}]` : ''}
+                          {hasDiff
+                            ? ` (${e.before ? `${e.before} → ` : ''}${e.after || 'cleared'})`
+                            : ''}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })
             )}
           </div>
 
@@ -355,24 +485,44 @@ export const LogView: React.FC<LogViewProps> = ({
           )}
 
           {csvText !== null && (
-            <textarea
-              ref={csvRef}
-              id="lgcsv"
-              style={{
-                display: 'block',
-                marginTop: 12,
-                width: '100%',
-                minHeight: 120,
-                background: '#010409',
-                color: '#c9d1d9',
-                border: '1px solid #30363d',
-                borderRadius: 6,
-                font: 'inherit',
-                padding: 8,
-              }}
-              readOnly
-              value={csvText}
-            />
+            <div style={{ marginTop: 12 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 6,
+                }}
+              >
+                <span className="sm" style={{ margin: 0 }}>
+                  # CSV downloaded &amp; copied to clipboard ({filtered.length} rows)
+                </span>
+                <button
+                  type="button"
+                  className="tbtn"
+                  onClick={() => setCsvText(null)}
+                >
+                  hide preview
+                </button>
+              </div>
+              <textarea
+                ref={csvRef}
+                id="lgcsv"
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  minHeight: 120,
+                  background: '#010409',
+                  color: '#c9d1d9',
+                  border: '1px solid #30363d',
+                  borderRadius: 6,
+                  font: 'inherit',
+                  padding: 8,
+                }}
+                readOnly
+                value={csvText}
+              />
+            </div>
           )}
 
           <div className="pr" style={{ marginTop: 12 }} id="lgp2">

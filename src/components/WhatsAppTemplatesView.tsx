@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { DirectoryEntry, ViewId, WhatsAppSystemState } from '../types';
+import { logAuditEvent } from '../services/firestoreService';
 import {
   DEFAULT_APP_ACCESS_URL,
   DEFAULT_EMPLOYEE_PASSWORD,
@@ -34,6 +35,7 @@ import {
 } from '../services/whatsappService';
 
 interface WhatsAppTemplatesViewProps {
+  me?: DirectoryEntry;
   directory: DirectoryEntry[];
   branches: string[];
   whatsappStatus: WhatsAppSystemState;
@@ -92,6 +94,7 @@ function renderFormattedWhatsAppPreview(text: string): React.ReactNode {
 }
 
 export const WhatsAppTemplatesView: React.FC<WhatsAppTemplatesViewProps> = ({
+  me,
   directory,
   branches,
   whatsappStatus,
@@ -300,6 +303,17 @@ export const WhatsAppTemplatesView: React.FC<WhatsAppTemplatesViewProps> = ({
       setTemplates(nextList);
       setSelectedTplId(targetId);
       setCreatingNew(false);
+      if (me) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'WhatsApp',
+          action: creatingNew
+            ? `created WhatsApp message template "${draftName.trim()}" (${draftCategory})`
+            : `updated WhatsApp message template "${draftName.trim()}" (${draftCategory})`,
+          target: targetId,
+        });
+      }
       onToast?.('Message template saved');
     } catch (err: unknown) {
       onToast?.(err instanceof Error ? err.message : 'Unable to save message template');
@@ -318,15 +332,35 @@ export const WhatsAppTemplatesView: React.FC<WhatsAppTemplatesViewProps> = ({
     const nextList = templates.map((t) => (t.id === builtIn.id ? { ...builtIn, updatedAt: Date.now() } : t));
     setTemplates(nextList);
     await saveWhatsAppTemplates(nextList).catch(() => {});
+    if (me) {
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'WhatsApp',
+        action: `restored default WhatsApp template "${builtIn.name}"`,
+        target: builtIn.id,
+      });
+    }
     onToast?.('Template restored to default');
   };
 
   const handleDeleteCustomTemplate = async () => {
     if (!selectedTemplate || selectedTemplate.builtIn) return;
+    const deletedName = selectedTemplate.name;
+    const deletedId = selectedTemplate.id;
     const nextList = templates.filter((t) => t.id !== selectedTemplate.id);
     setTemplates(nextList);
     setSelectedTplId(nextList[0]?.id || 'employee_access');
     await saveWhatsAppTemplates(nextList).catch(() => {});
+    if (me) {
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Delete',
+        action: `deleted custom WhatsApp template "${deletedName}"`,
+        target: deletedId,
+      });
+    }
     onToast?.('Custom template deleted');
   };
 
@@ -393,6 +427,15 @@ export const WhatsAppTemplatesView: React.FC<WhatsAppTemplatesViewProps> = ({
         next.add(item.emp.docId);
         return next;
       });
+      if (me) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'WhatsApp',
+          action: `sent WhatsApp template "${tplLabel}" to ${item.emp.name} (@${item.emp.empId}, ${formatWhatsAppPhoneDisplay(item.resolved.phone)})`,
+          target: item.emp.empId,
+        });
+      }
       onToast?.(
         `Sent "${tplLabel}" to ${item.emp.name} (${formatWhatsAppPhoneDisplay(item.resolved.phone)})`
       );
@@ -478,7 +521,17 @@ export const WhatsAppTemplatesView: React.FC<WhatsAppTemplatesViewProps> = ({
     if (sentCount > 0) summaryParts.push(`Sent to ${sentCount} employee${sentCount === 1 ? '' : 's'}`);
     if (skippedNoPhone > 0) summaryParts.push(`${skippedNoPhone} skipped (no phone)`);
     if (failedCount > 0) summaryParts.push(`${failedCount} failed`);
-    onToast?.(summaryParts.join(' · ') || 'No messages sent');
+    const summaryText = summaryParts.join(' · ') || 'No messages sent';
+    if (me) {
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'WhatsApp',
+        action: `dispatched bulk WhatsApp template "${tplLabel}" (${mode === 'all' ? 'All users' : 'Selected users'}): ${summaryText}`,
+        target: selectedTemplate?.id || 'bulk-dispatch',
+      });
+    }
+    onToast?.(summaryText);
   };
 
   return (

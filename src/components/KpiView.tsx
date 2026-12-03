@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { DirectoryEntry, ScoreEvent } from '../types';
+import { logAuditEvent } from '../services/firestoreService';
 import { initialsOf, localDateStr, round1, todayStr } from '../utils/crypto';
 
 interface KpiViewProps {
@@ -239,6 +240,13 @@ export const KpiView: React.FC<KpiViewProps> = ({
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Export',
+      action: `exported KPI Scorecard Excel (${from || 'Start'} to ${to || 'Present'}, ${filteredEvents.length} events)`,
+      target: 'kpi',
+    });
     onToast?.('KPI scorecard Excel downloaded');
   };
 

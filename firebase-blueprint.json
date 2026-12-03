@@ -220,7 +220,7 @@
         "actor": { "type": "string", "minLength": 1, "maxLength": 100 },
         "actorUserId": { "type": "string", "maxLength": 40 },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "category": { "type": "string", "enum": ["Sign-in", "Task", "User", "Delete", "Attendance", "Role", "Security", "Export", "Upload", "Ticket"] },
+        "category": { "type": "string", "enum": ["Sign-in", "Navigation", "Task", "User", "Delete", "Attendance", "Calendar", "Role", "Security", "Export", "Upload", "Share", "Ticket", "Mail", "WhatsApp", "System"] },
         "action": { "type": "string", "minLength": 1, "maxLength": 500 },
         "target": { "type": "string", "maxLength": 160 },
         "before": { "type": "string", "maxLength": 500 },

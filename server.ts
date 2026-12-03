@@ -6584,7 +6584,8 @@ async function startServer() {
 
   // ===== KEJMIN AI Executive Mail Intelligence (Server-Side Gemini API) =====
 
-  const MAIL_AI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  // Free-tier eligible models: prioritize lightweight Flash-Lite first for highest free quota, fallback to Hydrogen
+  const MAIL_AI_MODELS = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
 
   function getGeminiMailClient(): GoogleGenAI {
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -6727,7 +6728,7 @@ async function startServer() {
       return {
         status: 402,
         message:
-          'Gemini API prepayment credits are depleted on the current API key (HTTP 402). Please top up billing credits in Google AI Studio (https://ai.studio/projects) or select an active billing-enabled API key in Settings > Secrets.',
+          'Gemini API prepayment credits are depleted on the current API key (HTTP 402). KEJMIN AI already uses free-tier Gemini models (gemini-3.1-flash-lite / gemini-4-hydrogen) — please switch GEMINI_API_KEY in Settings > Secrets to a free-tier API key or top up credits at https://ai.studio/projects.',
       };
     }
 

@@ -16,6 +16,7 @@ import {
   createSupportTicket,
   deleteSupportTicket,
   fetchAllTicketAttachments,
+  logAuditEvent,
   PendingTicketAttachment,
   removeTicketAttachment,
   subscribeTicketAttachments,
@@ -656,6 +657,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
 
   const handleToggleSubtask = async (idx: number, checked: boolean) => {
     if (!selectedTicket || isLockedClosed) return;
+    const subTitle = selectedTicket.subs?.[idx]?.t || `Subtask #${idx + 1}`;
     const nextSubs: TicketSubtask[] = (selectedTicket.subs || []).map((s, i) =>
       i === idx ? { ...s, d: checked } : s
     );
@@ -663,6 +665,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
       await updateSupportTicket({
         ticket: selectedTicket,
         patch: { subs: nextSubs },
+        logMessage: `Subtask "${subTitle.slice(0, 100)}" marked ${checked ? 'done' : 'open'}`,
         actor: me,
       });
     } catch (err) {
@@ -731,6 +734,13 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Export',
+      action: `downloaded ticket attachment "${att.name}"${selectedTicket ? ` from ${ticketKey(selectedTicket)}` : ''}`,
+      target: selectedTicket ? ticketKey(selectedTicket) : att.ticketId,
+    });
   };
 
   const handleDetailUploadFiles = async (files: FileList | null) => {
@@ -864,6 +874,13 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Export',
+        action: `exported Support Tickets Excel report (${L.length} ticket${L.length === 1 ? '' : 's'})`,
+        target: 'supportTickets',
+      });
       onToast('Excel ticket report downloaded');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to export Excel report');
@@ -938,12 +955,23 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
     </span>
   );
 
+  const openTicketDetail = (t: SupportTicketDoc) => {
+    setSelectedTicketId(t.ticketId);
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Ticket',
+      action: `opened support ticket ${ticketKey(t)} "${t.title}"`,
+      target: ticketKey(t),
+    });
+  };
+
   const renderBoardCard = (t: SupportTicketDoc) => (
     <div
       key={t.ticketId}
       className={`tkt-card${dragTicketId === t.ticketId ? ' drag' : ''}`}
       draggable
-      onClick={() => setSelectedTicketId(t.ticketId)}
+      onClick={() => openTicketDetail(t)}
       onDragStart={() => setDragTicketId(t.ticketId)}
       onDragEnd={() => {
         setDragTicketId(null);
@@ -1165,7 +1193,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                   </thead>
                   <tbody>
                     {filteredTickets.map((t) => (
-                      <tr key={t.ticketId} onClick={() => setSelectedTicketId(t.ticketId)}>
+                      <tr key={t.ticketId} onClick={() => openTicketDetail(t)}>
                         <td className="tkt-num">{ticketKey(t)}</td>
                         <td className="tkt-sum-cell">{t.title}</td>
                         <td>
@@ -1190,7 +1218,7 @@ export const TicketsView: React.FC<TicketsViewProps> = ({
                     key={t.ticketId}
                     type="button"
                     className="tkt-m-card"
-                    onClick={() => setSelectedTicketId(t.ticketId)}
+                    onClick={() => openTicketDetail(t)}
                   >
                     <div className="tkt-m-top">
                       <span className="tkt-m-key">

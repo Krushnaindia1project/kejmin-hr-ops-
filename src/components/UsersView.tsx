@@ -10,7 +10,7 @@ import {
   TaskDoc,
 } from '../types';
 import { randomTempPassword } from '../utils/crypto';
-import { getUserPrivateRecord } from '../services/firestoreService';
+import { getUserPrivateRecord, logAuditEvent } from '../services/firestoreService';
 import {
   formatWhatsAppPhoneDisplay,
   isValidIndianWhatsAppPhone,
@@ -436,6 +436,13 @@ export const UsersView: React.FC<UsersViewProps> = ({
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Export',
+      action: `exported User Directory Excel (${filtered.length} user${filtered.length === 1 ? '' : 's'})`,
+      target: 'directory',
+    });
   };
 
   return (

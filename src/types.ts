@@ -185,15 +185,40 @@ export type RepeatMode = 'none' | 'daily';
 
 export type AuditCategory =
   | 'Sign-in'
+  | 'Navigation'
   | 'Task'
   | 'User'
   | 'Delete'
   | 'Attendance'
+  | 'Calendar'
   | 'Role'
   | 'Security'
   | 'Export'
   | 'Upload'
-  | 'Ticket';
+  | 'Share'
+  | 'Ticket'
+  | 'Mail'
+  | 'WhatsApp'
+  | 'System';
+
+export const ALL_AUDIT_CATEGORIES: AuditCategory[] = [
+  'Sign-in',
+  'Navigation',
+  'Task',
+  'Attendance',
+  'Calendar',
+  'Ticket',
+  'Share',
+  'Upload',
+  'Mail',
+  'WhatsApp',
+  'User',
+  'Role',
+  'Security',
+  'Export',
+  'Delete',
+  'System',
+];
 
 export interface DirectoryEntry {
   empId: string;

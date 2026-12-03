@@ -33,6 +33,7 @@ import {
   resolveUserPhone,
   UserPhoneLookupIndex,
 } from '../services/whatsappService';
+import { logAuditEvent } from '../services/firestoreService';
 import { WhatsAppDispatchLog } from './WhatsAppDispatchLog';
 import { WhatsAppTemplatesView } from './WhatsAppTemplatesView';
 
@@ -471,6 +472,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const openDetailModal = (t: TaskDoc) => {
     setDetailTaskId(t.taskId);
     setProofError('');
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Task',
+      action: `opened task details "${t.title}" (${t.branch})`,
+      target: t.taskId,
+    });
   };
 
   const openEditModal = (t: TaskDoc) => {
@@ -1042,7 +1050,18 @@ export const TasksView: React.FC<TasksViewProps> = ({
             role="tab"
             aria-selected={sectionTab === 'tasks'}
             className={sectionTab === 'tasks' ? 'on' : ''}
-            onClick={() => setSectionTab('tasks')}
+            onClick={() => {
+              if (sectionTab !== 'tasks') {
+                setSectionTab('tasks');
+                void logAuditEvent({
+                  actor: me.name,
+                  actorUserId: me.empId,
+                  category: 'Navigation',
+                  action: 'switched Tasks section to Task Queue',
+                  target: 'tasks:queue',
+                });
+              }
+            }}
           >
             Task Queue
             <span className="wa-tab-cnt">{myTasks.length}</span>
@@ -1052,7 +1071,18 @@ export const TasksView: React.FC<TasksViewProps> = ({
             role="tab"
             aria-selected={sectionTab === 'dispatchLog'}
             className={sectionTab === 'dispatchLog' ? 'on' : ''}
-            onClick={() => setSectionTab('dispatchLog')}
+            onClick={() => {
+              if (sectionTab !== 'dispatchLog') {
+                setSectionTab('dispatchLog');
+                void logAuditEvent({
+                  actor: me.name,
+                  actorUserId: me.empId,
+                  category: 'Navigation',
+                  action: 'switched Tasks section to WhatsApp Dispatch Log',
+                  target: 'tasks:dispatchLog',
+                });
+              }
+            }}
           >
             <MessageSquare size={14} />
             WhatsApp Dispatch Log
@@ -1063,7 +1093,18 @@ export const TasksView: React.FC<TasksViewProps> = ({
             role="tab"
             aria-selected={sectionTab === 'templates'}
             className={sectionTab === 'templates' ? 'on' : ''}
-            onClick={() => setSectionTab('templates')}
+            onClick={() => {
+              if (sectionTab !== 'templates') {
+                setSectionTab('templates');
+                void logAuditEvent({
+                  actor: me.name,
+                  actorUserId: me.empId,
+                  category: 'Navigation',
+                  action: 'switched Tasks section to Message Templates',
+                  target: 'tasks:templates',
+                });
+              }
+            }}
           >
             <FileText size={14} />
             Message Templates
@@ -1075,6 +1116,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
         <WhatsAppDispatchLog items={waQueue} />
       ) : canAccessWhatsApp && sectionTab === 'templates' ? (
         <WhatsAppTemplatesView
+          me={me}
           directory={directory}
           branches={branches}
           whatsappStatus={whatsappStatus}

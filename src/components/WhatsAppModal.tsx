@@ -11,7 +11,8 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import { WhatsAppSystemState } from '../types';
+import { DirectoryEntry, WhatsAppSystemState } from '../types';
+import { logAuditEvent } from '../services/firestoreService';
 import {
   disconnectServerWhatsApp,
   fetchServerWhatsAppStatus,
@@ -21,6 +22,7 @@ import {
 
 interface WhatsAppModalProps {
   open: boolean;
+  me?: DirectoryEntry;
   state: WhatsAppSystemState;
   onStateChange?: (next: WhatsAppSystemState) => void;
   onClose: () => void;
@@ -29,6 +31,7 @@ interface WhatsAppModalProps {
 
 export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
   open,
+  me,
   state,
   onStateChange,
   onClose,
@@ -38,10 +41,27 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
   const [awaitingQr, setAwaitingQr] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const autoRequestedRef = useRef(false);
+  const prevConnectedRef = useRef(state.status === 'connected');
 
   const isConnected = state.status === 'connected';
   const connectedPhone = getConnectedPhoneFromState(state);
   const hasQr = Boolean(state.qr && String(state.qr).trim().length > 0);
+
+  useEffect(() => {
+    if (isConnected && !prevConnectedRef.current && me) {
+      const phone = getConnectedPhoneFromState(state);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'WhatsApp',
+        action: `linked WhatsApp sender account${phone ? ` (${phone})` : ''}`,
+        target: phone || 'system/whatsapp',
+        before: 'disconnected',
+        after: 'connected',
+      });
+    }
+    prevConnectedRef.current = isConnected;
+  }, [isConnected, me, state]);
 
   useEffect(() => {
     if (!open) {
@@ -130,6 +150,15 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
       if (next.qr || next.status === 'connected') {
         setAwaitingQr(false);
       }
+      if (me) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'WhatsApp',
+          action: 'refreshed WhatsApp pairing QR code',
+          target: 'system/whatsapp',
+        });
+      }
       onToast?.('Fresh WhatsApp QR code loaded');
     } catch (err: unknown) {
       setAwaitingQr(false);
@@ -144,9 +173,21 @@ export const WhatsAppModal: React.FC<WhatsAppModalProps> = ({
   const handleLogout = async () => {
     setBusyCmd('logout');
     setErrMsg('');
+    const prevPhone = connectedPhone;
     try {
       const next = await disconnectServerWhatsApp();
       onStateChange?.(next);
+      if (me) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'WhatsApp',
+          action: `disconnected WhatsApp sender account${prevPhone ? ` (${prevPhone})` : ''}`,
+          target: prevPhone || 'system/whatsapp',
+          before: 'connected',
+          after: 'disconnected',
+        });
+      }
       onToast?.('WhatsApp disconnected');
     } catch (err: unknown) {
       setErrMsg(

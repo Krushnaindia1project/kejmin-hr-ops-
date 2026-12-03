@@ -32,6 +32,7 @@ import {
   SharedFileDoc,
   SharedFolderDoc,
 } from '../types';
+import { logAuditEvent } from '../services/firestoreService';
 import { randomId } from '../utils/crypto';
 import { describeFileType, DriveSvg, FileTypeSvg, FolderSvg } from './ShareExplorerIcons';
 
@@ -947,6 +948,13 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
         }
       }
       onToast(`Downloading "${file.name}"`);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Share',
+        action: `downloaded shared file "${file.name}"`,
+        target: file.fileId,
+      });
     } catch (err: unknown) {
       if (err instanceof FirebaseStorageSetupError) {
         setStorageError(err.message);
@@ -1115,11 +1123,20 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
         navigateToFolder(entity.id);
       } else {
         const file = fileMap.get(entity.id);
-        if (file) void loadFileIntoViewer(file);
+        if (file) {
+          void logAuditEvent({
+            actor: me.name,
+            actorUserId: me.empId,
+            category: 'Share',
+            action: `opened shared file "${file.name}"`,
+            target: file.fileId,
+          });
+          void loadFileIntoViewer(file);
+        }
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fileMap, loadFileIntoViewer, navigateToFolder]
+    [fileMap, loadFileIntoViewer, navigateToFolder, me.name, me.empId]
   );
 
   // Save edited text directly to Firebase Storage
@@ -1175,6 +1192,13 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
         mimeType: res.mimeType || mime,
       });
       onToast(`Saved changes to "${viewerFile.name}" in Firebase Storage`);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Share',
+        action: `edited and saved text file "${viewerFile.name}" inline`,
+        target: viewerFile.fileId,
+      });
     } catch (err: unknown) {
       if (err instanceof FirebaseStorageSetupError) {
         setStorageError(err.message);
@@ -1788,7 +1812,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
               ? `No files or subfolders in "${currentFolder.name}" yet.`
               : 'No files uploaded yet.'}
           </div>
-          <div className="mt-1 text-[12.5px] text-slate-500 dark:text-slate-400">
+          <div className="mt-1 text-[12.5px] text-slate-700 dark:text-slate-300">
             {hasGlobalFilter
               ? 'Clear search or filters to browse all folders and files.'
               : 'Drag and drop files here, or upload unlimited documents directly to Firebase Storage.'}
@@ -1891,7 +1915,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                       {folder.name}
                     </div>
                   )}
-                  <div className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  <div className="text-[11.5px] text-slate-700 dark:text-slate-300 truncate mt-0.5">
                     File folder · {stats.directFiles} files
                   </div>
                 </div>
@@ -1982,7 +2006,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                       {file.name}
                     </div>
                   )}
-                  <div className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                  <div className="text-[11.5px] text-slate-700 dark:text-slate-300 truncate mt-0.5 tabular-nums">
                     {describeFileType(file.mimeType, file.name)} · {formatFileSize(file.sizeBytes)}
                   </div>
                 </div>
@@ -2018,7 +2042,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
     // Authentic Windows 11 Details List Table
     return (
       <div className="w-full min-w-[812px] bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 rounded-xl shadow-xs px-2 pt-1.5 pb-2.5">
-        <div className="sh-details-row h-9 border-b border-slate-200 dark:border-slate-700/80 text-[12px] font-semibold text-slate-500 dark:text-slate-400 sticky top-0 bg-white dark:bg-slate-900 z-5">
+        <div className="sh-details-row h-9 border-b border-slate-200 dark:border-slate-700/80 text-[12px] font-semibold text-slate-700 dark:text-slate-300 sticky top-0 bg-white dark:bg-slate-900 z-5">
           <button
             type="button"
             onClick={() => toggleSortColumn('name')}
@@ -2125,13 +2149,13 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     </button>
                   )}
                 </div>
-                <div className="px-3 text-[12.5px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
                   {formatDateTimeExplorer(folder.updatedAt || folder.createdAt)}
                 </div>
-                <div className="px-3 text-[12.5px] text-slate-500 dark:text-slate-400 truncate">
+                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate">
                   File folder · {stats.directFiles} items
                 </div>
-                <div className="px-3 text-[12.5px] text-slate-500 dark:text-slate-400 text-right tabular-nums">
+                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 text-right tabular-nums">
                   {stats.recursiveBytes > 0 ? formatFileSize(stats.recursiveBytes) : '—'}
                 </div>
                 <div className="px-2.5 flex items-center justify-end gap-1.5 whitespace-nowrap">
@@ -2260,12 +2284,12 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                   )}
                 </div>
 
-                <div className="px-3 text-[12.5px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
                   {formatDateTimeExplorer(file.updatedAt || file.createdAt)}
                 </div>
 
                 <div
-                  className="px-3 text-[12.5px] text-slate-500 dark:text-slate-400 truncate"
+                  className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate"
                   title={`${describeFileType(file.mimeType, file.name)} · ${file.uploadedBy}`}
                 >
                   {describeFileType(file.mimeType, file.name)}
@@ -2477,7 +2501,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     />
                   </svg>
                 </button>
-                <span className="text-slate-400 px-0.5 shrink-0">
+                <span className="text-slate-600 dark:text-slate-400 px-0.5 shrink-0">
                   <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
                     <path
                       d="M4.5 2.5L8 6L4.5 9.5"
@@ -2505,7 +2529,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
 
                 {breadcrumbs.map((crumb, idx) => (
                   <React.Fragment key={crumb.folderId}>
-                    <span className="text-slate-400 px-0.5 shrink-0">
+                    <span className="text-slate-600 dark:text-slate-400 px-0.5 shrink-0">
                       <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
                         <path
                           d="M4.5 2.5L8 6L4.5 9.5"
@@ -2557,7 +2581,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={currentFolder ? `Search ${currentFolder.name}` : 'Search Shared Drives'}
-              className="flex-1 min-w-0 text-[12.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-500 select-text"
+              className="flex-1 min-w-0 text-[12.5px] text-slate-950 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400 select-text"
             />
             {searchQuery && (
               <button
@@ -2790,7 +2814,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
         {(showFilterBar || hasGlobalFilter) && (
           <div className="px-4 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5 flex-wrap">
             <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-500">Category:</span>
+              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Category:</span>
               <select
                 aria-label="Category"
                 value={categoryFilter}
@@ -2807,7 +2831,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-500">Branch:</span>
+              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Branch:</span>
               <select
                 aria-label="Branch"
                 value={branchFilter}
@@ -2824,7 +2848,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-500">Location:</span>
+              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Location:</span>
               <select
                 aria-label="Location"
                 value={locationFilter}
@@ -2841,7 +2865,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-500">Access:</span>
+              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Access:</span>
               <select
                 aria-label="Access"
                 value={accessFilter}
@@ -2995,7 +3019,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                               }}
                             />
                           </div>
-                          <div className="text-[12px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                          <div className="text-[12px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
                             {formatFileSize(allStorageBytes)} used · {sharedFiles.length} files
                             {isDeveloper
                               ? ` · Cost: ${formattedStorageCostInr}/mo`
@@ -3134,7 +3158,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                                   style={{ width: `${sharePct}%` }}
                                 />
                               </div>
-                              <div className="text-[12px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                              <div className="text-[12px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
                                 {stats.directFiles} file{stats.directFiles === 1 ? '' : 's'}
                                 {stats.directSubs > 0 ? ` · ${stats.directSubs} subfolders` : ''} ·{' '}
                                 {formatFileSize(stats.recursiveBytes)} ·{' '}
@@ -3154,7 +3178,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     <h3 className="m-0 text-[13.5px] font-semibold text-slate-800 dark:text-slate-100">
                       Recent &amp; shared files ({displayedFiles.length})
                     </h3>
-                    <span className="text-[12px] text-slate-500 dark:text-slate-400">
+                    <span className="text-[12px] text-slate-700 dark:text-slate-300">
                       Double-click to view · Right-click for options
                     </span>
                   </div>
@@ -3179,7 +3203,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     <div className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 break-words">
                       krushna kejmin project
                     </div>
-                    <div className="text-[12px] text-slate-500 dark:text-slate-400">
+                    <div className="text-[12px] text-slate-700 dark:text-slate-300">
                       Firebase Cloud Storage Vault
                     </div>
                   </div>
@@ -3208,27 +3232,27 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                   </div>
                   <div className="flex flex-col gap-2.5 border-t border-slate-200 dark:border-slate-800 pt-3.5 text-[12.5px]">
                     <div>
-                      <div className="text-[11px] text-slate-500">Storage Used</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Storage Used</div>
                       <div className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                         {formatFileSize(allStorageBytes)} ({sharedFiles.length} files)
                       </div>
                     </div>
                     {isDeveloper && (
                       <div>
-                        <div className="text-[11px] text-slate-500">Estimated Monthly Cost</div>
+                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Estimated Monthly Cost</div>
                         <div className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                           {formattedStorageCostInr}/mo
                         </div>
                       </div>
                     )}
                     <div>
-                      <div className="text-[11px] text-slate-500">Upload Quota</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Upload Quota</div>
                       <div className="text-slate-800 dark:text-slate-200">
                         Unlimited file size · Resumable
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Bucket URI</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Bucket URI</div>
                       <div className="text-[11.5px] font-mono text-slate-600 dark:text-slate-300 break-all">
                         {storageFolderUri}
                       </div>
@@ -3244,7 +3268,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     <div className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 break-words">
                       {inspectorSubject.folder.name}
                     </div>
-                    <div className="text-[12px] text-slate-500 dark:text-slate-400">
+                    <div className="text-[12px] text-slate-700 dark:text-slate-300">
                       Shared Workgroup Folder
                     </div>
                   </div>
@@ -3277,14 +3301,14 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                   </div>
                   <div className="flex flex-col gap-2.5 border-t border-slate-200 dark:border-slate-800 pt-3.5 text-[12.5px]">
                     <div>
-                      <div className="text-[11px] text-slate-500">Contents</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Contents</div>
                       <div className="text-slate-900 dark:text-slate-100 tabular-nums">
                         {getFolderStats(inspectorSubject.folder.folderId).directFiles} files ·{' '}
                         {getFolderStats(inspectorSubject.folder.folderId).directSubs} subfolders
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Total Size</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Total Size</div>
                       <div className="text-slate-900 dark:text-slate-100 tabular-nums">
                         {formatFileSize(
                           getFolderStats(inspectorSubject.folder.folderId).recursiveBytes
@@ -3292,13 +3316,13 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Created by</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Created by</div>
                       <div className="text-slate-900 dark:text-slate-100">
                         {inspectorSubject.folder.createdBy}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Date modified</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Date modified</div>
                       <div className="text-slate-900 dark:text-slate-100 tabular-nums">
                         {formatDateTimeExplorer(
                           inspectorSubject.folder.updatedAt || inspectorSubject.folder.createdAt
@@ -3306,7 +3330,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Access Scope</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Access Scope</div>
                       <div className="text-slate-900 dark:text-slate-100">
                         {ACCESS_LABELS[inspectorSubject.folder.accessScope]} ·{' '}
                         {inspectorSubject.folder.branch} · {inspectorSubject.folder.location}
@@ -3314,7 +3338,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     </div>
                     {inspectorSubject.folder.description && (
                       <div>
-                        <div className="text-[11px] text-slate-500">Description</div>
+                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Description</div>
                         <div className="text-slate-800 dark:text-slate-200">
                           {inspectorSubject.folder.description}
                         </div>
@@ -3335,7 +3359,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     <div className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 break-words">
                       {inspectorSubject.file.name}
                     </div>
-                    <div className="text-[12px] text-slate-500 dark:text-slate-400">
+                    <div className="text-[12px] text-slate-700 dark:text-slate-300">
                       {describeFileType(
                         inspectorSubject.file.mimeType,
                         inspectorSubject.file.name
@@ -3366,25 +3390,25 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                   </div>
                   <div className="flex flex-col gap-2.5 border-t border-slate-200 dark:border-slate-800 pt-3.5 text-[12.5px]">
                     <div>
-                      <div className="text-[11px] text-slate-500">Size</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Size</div>
                       <div className="text-slate-900 dark:text-slate-100 tabular-nums">
                         {formatFileSize(inspectorSubject.file.sizeBytes)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Category</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Category</div>
                       <div className="text-slate-900 dark:text-slate-100">
                         {inspectorSubject.file.category}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Uploaded by</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Uploaded by</div>
                       <div className="text-slate-900 dark:text-slate-100">
                         {inspectorSubject.file.uploadedBy}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Date modified</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Date modified</div>
                       <div className="text-slate-900 dark:text-slate-100 tabular-nums">
                         {formatDateTimeExplorer(
                           inspectorSubject.file.updatedAt || inspectorSubject.file.createdAt
@@ -3392,21 +3416,21 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Access Scope</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Access Scope</div>
                       <div className="text-slate-900 dark:text-slate-100">
                         {ACCESS_LABELS[inspectorSubject.file.accessScope]} ·{' '}
                         {inspectorSubject.file.branch} · {inspectorSubject.file.location}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-500">Folder Path</div>
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Folder Path</div>
                       <div className="text-slate-800 dark:text-slate-200 break-words">
                         {getFolderPathLabel(inspectorSubject.file.folderId)}
                       </div>
                     </div>
                     {inspectorSubject.file.description && (
                       <div>
-                        <div className="text-[11px] text-slate-500">Notes</div>
+                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Notes</div>
                         <div className="text-slate-800 dark:text-slate-200">
                           {inspectorSubject.file.description}
                         </div>
@@ -3422,7 +3446,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
         {/* =================================================================
             4. BOTTOM WINDOWS 11 STATUS BAR
            ================================================================= */}
-        <footer className="h-8 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 flex items-center justify-between text-[12px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+        <footer className="h-8 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 flex items-center justify-between text-[12px] text-slate-700 dark:text-slate-300 shrink-0 tabular-nums">
           <div className="flex items-center gap-3 overflow-hidden">
             <span className="whitespace-nowrap">
               {visibleItemsCount} {visibleItemsCount === 1 ? 'item' : 'items'}
@@ -3454,7 +3478,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
               className={`w-6 h-5.5 rounded flex items-center justify-center border transition-colors cursor-pointer ${
                 viewMode === 'details'
                   ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-400'
-                  : 'border-transparent text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  : 'border-transparent text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
@@ -3473,7 +3497,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
               className={`w-6 h-5.5 rounded flex items-center justify-center border transition-colors cursor-pointer ${
                 viewMode === 'tiles'
                   ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-400'
-                  : 'border-transparent text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  : 'border-transparent text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
@@ -3592,7 +3616,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                   className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left font-semibold text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <span>{flyout.entity.kind === 'file' ? 'View' : 'Open'}</span>
-                  <span className="text-[11px] text-slate-400">Enter</span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">Enter</span>
                 </button>
 
                 {flyout.entity.kind === 'file' &&
@@ -3627,7 +3651,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                               className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
                               <span>Rename</span>
-                              <span className="text-[11px] text-slate-400">F2</span>
+                              <span className="text-[11px] text-slate-600 dark:text-slate-300">F2</span>
                             </button>
                             <button
                               type="button"
@@ -3648,7 +3672,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                               className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
                               <span>Cut / Move</span>
-                              <span className="text-[11px] text-slate-400">Ctrl+X</span>
+                              <span className="text-[11px] text-slate-600 dark:text-slate-300">Ctrl+X</span>
                             </button>
                             <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
                             <button
@@ -3689,7 +3713,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                               className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
                               <span>Rename</span>
-                              <span className="text-[11px] text-slate-400">F2</span>
+                              <span className="text-[11px] text-slate-600 dark:text-slate-300">F2</span>
                             </button>
                             <button
                               type="button"
@@ -3710,7 +3734,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                               className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
                               <span>Cut / Move</span>
-                              <span className="text-[11px] text-slate-400">Ctrl+X</span>
+                              <span className="text-[11px] text-slate-600 dark:text-slate-300">Ctrl+X</span>
                             </button>
                           </>
                         )}
@@ -3763,7 +3787,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
                     <FolderSvg size={15} />
                     New Folder
                   </span>
-                  <span className="text-[11px] text-slate-400">Ctrl+Shift+N</span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300">Ctrl+Shift+N</span>
                 </button>
                 <button
                   type="button"

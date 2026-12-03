@@ -4,6 +4,7 @@ import {
   connectGoogleDrive,
   trySilentDriveTokenRefresh,
 } from '../firebase';
+import { logAuditEvent } from '../services/firestoreService';
 import {
   askKejminMailAi,
   buildMailBriefing,
@@ -516,6 +517,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
             .catch(() => {}),
         ]);
         const connectedEmail = updated.accountEmail || result.user.email || '';
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Mail',
+          action: `connected Official Gmail via OAuth (${connectedEmail || targetMailEmail})`,
+          target: connectedEmail || targetMailEmail,
+        });
         if (
           connectedEmail &&
           connectedEmail.includes('@') &&
@@ -547,6 +555,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       mailStatus.accountEmail,
       targetMailEmail,
       me.name,
+      me.empId,
       syncGmailDrafts,
       onToast,
     ]
@@ -581,6 +590,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
           })
           .catch(() => {}),
       ]);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Mail',
+        action: `connected Official Gmail via App Password (${updated.accountEmail || cleanEmail})`,
+        target: updated.accountEmail || cleanEmail,
+      });
       onToast(`Connected ${updated.accountEmail || cleanEmail} permanently via Gmail App Password`);
     } catch (err) {
       const msg =
@@ -590,10 +606,11 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     } finally {
       setAppPassConnecting(false);
     }
-  }, [appPassConnecting, appPassEmail, appPassSecret, targetMailEmail, me.name, syncGmailDrafts, onToast]);
+  }, [appPassConnecting, appPassEmail, appPassSecret, targetMailEmail, me.name, me.empId, syncGmailDrafts, onToast]);
 
   const handleDisconnectOfficialMail = useCallback(async () => {
     setConfirmBusy(true);
+    const prevEmail = mailStatus.accountEmail || targetMailEmail;
     try {
       const updated = await disconnectCompanyMailOnServer();
       setMailStatus(updated);
@@ -603,13 +620,22 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       setGmailDraftsLive(false);
       setGmailNeedsScopeUpgrade(false);
       setPendingMailConfirm(null);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Mail',
+        action: `disconnected Official Company Gmail (${prevEmail})`,
+        target: prevEmail,
+        before: 'connected',
+        after: 'disconnected',
+      });
       onToast('Official Company Gmail disconnected');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not disconnect Official Mail.');
     } finally {
       setConfirmBusy(false);
     }
-  }, [onToast]);
+  }, [mailStatus.accountEmail, targetMailEmail, me.name, me.empId, onToast]);
 
   const syncServerMailMeta = useCallback(async () => {
     try {
@@ -1000,6 +1026,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
           srcUrl: resolvedUrl,
           att,
         });
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Mail',
+          action: `previewed mail attachment "${att.filename}"`,
+          target: msgId || att.filename,
+        });
         return;
       }
 
@@ -1008,6 +1041,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
           url: resolvedUrl,
           filename: att.filename || 'attachment',
           mimeType: mime,
+        });
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Export',
+          action: `downloaded mail attachment "${att.filename}"`,
+          target: msgId || att.filename,
         });
         onToast(`Downloading ${att.filename}`);
         return;
@@ -1019,9 +1059,16 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Export',
+        action: `downloaded mail attachment "${att.filename}"`,
+        target: msgId || att.filename,
+      });
       onToast(`Downloading ${att.filename}`);
     },
-    [attBlobUrlMap, mailStatus.connected, onToast]
+    [attBlobUrlMap, mailStatus.connected, me.name, me.empId, onToast]
   );
 
   const handleDownloadAllAttachments = useCallback(
@@ -1062,6 +1109,16 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
           uploadedCount += 1;
         }
         if (uploadedCount > 0) {
+          void logAuditEvent({
+            actor: me.name,
+            actorUserId: me.empId,
+            category: 'Upload',
+            action:
+              uploadedCount === 1
+                ? `attached file "${incoming[0].name}" to email "${item.subject}"`
+                : `attached ${uploadedCount} files to email "${item.subject}"`,
+            target: item.id,
+          });
           onToast(
             uploadedCount === 1
               ? `Attached "${incoming[0].name}" to email`
@@ -1074,7 +1131,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         setUploadingMailAtt(false);
       }
     },
-    [uploadingMailAtt, selectedDate, me.name, onToast]
+    [uploadingMailAtt, selectedDate, me.name, me.empId, onToast]
   );
 
   const handleRemoveUploadedAttachment = useCallback(
@@ -1093,12 +1150,19 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
           ...prev,
           [item.id]: res.removedKeys,
         }));
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Delete',
+          action: `removed attachment "${att.filename}" from email "${item.subject}"`,
+          target: item.id,
+        });
         onToast(`Removed attachment "${att.filename}"`);
       } catch (err) {
         onToast(err instanceof Error ? err.message : 'Unable to remove attachment.');
       }
     },
-    [selectedDate, onToast]
+    [selectedDate, me.name, me.empId, onToast]
   );
 
   // KPI & Highlight Card Aggregates
@@ -1204,6 +1268,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         setRecords(fresh);
         setErrorMsg(null);
         if (!silent) {
+          void logAuditEvent({
+            actor: me.name,
+            actorUserId: me.empId,
+            category: 'Mail',
+            action: `refreshed daily mail updates for ${targetDate} (IST)`,
+            target: targetDate,
+          });
           onToast(`Mail updates refreshed for ${targetDate} (IST)`);
         }
       } catch (err) {
@@ -1214,7 +1285,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         setRefreshing(false);
       }
     },
-    [selectedDate, onToast, mailStatus.connected, syncGmailDrafts, syncServerMailMeta]
+    [selectedDate, me.name, me.empId, onToast, mailStatus.connected, syncGmailDrafts, syncServerMailMeta]
   );
 
   const handleShareTodaysUpdate = useCallback(async () => {
@@ -1225,6 +1296,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
           title: `KMPL Daily Mail Briefing · ${selectedDate} (IST)`,
           text: shareText,
         });
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Export',
+          action: `shared executive daily mail briefing for ${selectedDate} (IST)`,
+          target: selectedDate,
+        });
         onToast("Shared today's operational briefing");
         return;
       } catch (err) {
@@ -1232,20 +1310,45 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       }
     }
     await copyTextToClipboard(shareText, 'Executive briefing copied to clipboard');
-  }, [quickPeekAiBrief, briefing, selectedDate, onToast, copyTextToClipboard]);
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Export',
+      action: `copied executive daily mail briefing for ${selectedDate} (IST)`,
+      target: selectedDate,
+    });
+  }, [quickPeekAiBrief, briefing, selectedDate, me.name, me.empId, onToast, copyTextToClipboard]);
 
   const handleToggleSpam = useCallback(
     (item: ClassifiedMailItem) => {
       if (item.department === 'Finance') return;
       const nextSpam = !item.spam;
       setSpamOverrides((prev) => ({ ...prev, [item.id]: nextSpam }));
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Mail',
+        action: nextSpam
+          ? `moved email "${item.subject}" to Junk / AI Spam`
+          : `restored email "${item.subject}" to Executive Inbox`,
+        target: item.id,
+        before: item.spam ? 'spam' : 'inbox',
+        after: nextSpam ? 'spam' : 'inbox',
+      });
       onToast(nextSpam ? 'Moved to Junk / AI Spam' : 'Restored to Executive Inbox');
     },
-    [onToast]
+    [me.name, me.empId, onToast]
   );
 
   // Pop-Out Multi-Window Operations
   const openMailWindow = useCallback((item: ClassifiedMailItem) => {
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Mail',
+      action: `opened email "${item.subject}" (${item.senderName || item.senderEmail || 'unknown sender'})`,
+      target: item.id,
+    });
     setOpenWindows((prev) => {
       const existing = prev.find((w) => w.item.id === item.id);
       const nextZ = ++topZRef.current;
@@ -1497,6 +1600,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       setAiLoading(true);
 
       try {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Mail',
+          action: `queried KEJMIN Mail AI (${resolvedMode}): "${q.slice(0, 140)}"`,
+          target: selectedDate,
+        });
         const aiResult = await askKejminMailAi({
           question: q,
           mode: resolvedMode,
@@ -1529,7 +1639,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         setAiLoading(false);
       }
     },
-    [aiLoading, aiMode, selectedDate, allItems]
+    [aiLoading, aiMode, selectedDate, allItems, me.name, me.empId]
   );
 
   // Server-Side Gemini AI Quick Peek Executive Synthesis
@@ -1543,6 +1653,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         items: briefing.companyItems,
       });
       setQuickPeekAiBrief(result);
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Mail',
+        action: `generated AI Quick Peek executive brief for ${selectedDate} (${briefing.companyItems.length} mails)`,
+        target: selectedDate,
+      });
       onToast('KEJMIN AI executive brief synthesized');
     } catch (err) {
       const msg =
@@ -1551,7 +1668,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     } finally {
       setQuickPeekAiLoading(false);
     }
-  }, [briefing.companyItems, quickPeekAiLoading, selectedDate, onToast]);
+  }, [briefing.companyItems, quickPeekAiLoading, selectedDate, me.name, me.empId, onToast]);
 
   const selectAndScrollMail = useCallback((item: ClassifiedMailItem) => {
     setSearchDropdownOpen(false);
@@ -1696,13 +1813,22 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       setSelectedItemId(res.draft.id);
       setMobileReadingOpen(true);
       await refreshMailStatus();
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Mail',
+        action: params.gmailDraftId
+          ? `updated Gmail draft "${params.subject || '(no subject)'}"${params.to ? ` to ${params.to}` : ''}`
+          : `saved Gmail draft "${params.subject || '(no subject)'}"${params.to ? ` to ${params.to}` : ''}`,
+        target: res.draft.id,
+      });
       onToast(
         params.gmailDraftId
           ? `Gmail draft updated (${res.accountEmail})`
           : `Draft saved directly to Official Gmail (${res.accountEmail})`
       );
     },
-    [executeSaveOfficialGmailDraft, refreshMailStatus, onToast]
+    [executeSaveOfficialGmailDraft, refreshMailStatus, me.name, me.empId, onToast]
   );
 
   const handleSaveDraft = useCallback(
@@ -1793,6 +1919,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         setActiveFolder('drafts');
         setSelectedItemId(saved.id);
         setMobileReadingOpen(true);
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Mail',
+          action: `saved Portal draft "${draftSubject || '(no subject)'}"${draftTo ? ` to ${draftTo}` : ''}`,
+          target: saved.id,
+        });
         onToast('Draft saved to Portal Drafts');
       } finally {
         setDraftSaving(false);
@@ -1814,6 +1947,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       performSaveGmailDraftAndUpdateUi,
       selectedDate,
       me.name,
+      me.empId,
       onToast,
     ]
   );
@@ -1923,6 +2057,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
           setSelectedItemId(sendRes.sentRecord.id);
         }
         await refreshMailStatus();
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Mail',
+          action: `sent email "${pendingMailConfirm.subject || '(no subject)'}" to ${pendingMailConfirm.to} via ${sendRes.accountEmail}`,
+          target: sendRes.sentRecord?.id || pendingMailConfirm.to,
+        });
         onToast(`Email sent directly from ${sendRes.accountEmail}`);
       } else if (pendingMailConfirm.kind === 'delete_draft') {
         const target = pendingMailConfirm.item;
@@ -1953,6 +2094,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         }
         setOpenWindows((prev) => prev.filter((w) => w.item.id !== target.id));
         setPendingMailConfirm(null);
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Delete',
+          action: `deleted email draft "${target.subject || '(no subject)'}"`,
+          target: target.id,
+        });
         onToast('Draft deleted');
       } else if (pendingMailConfirm.kind === 'delete_mail') {
         const target = pendingMailConfirm.item;
@@ -1970,6 +2118,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         setRecords((prev) => prev.filter((r) => r.id !== target.id));
         setOpenWindows((prev) => prev.filter((w) => w.item.id !== target.id));
         setPendingMailConfirm(null);
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Delete',
+          action: `deleted email "${target.subject || '(no subject)'}"${delRes.gmailTrashed ? ' (and trashed in Gmail)' : ''}`,
+          target: target.id,
+        });
         onToast(
           delRes.gmailTrashed
             ? 'Email deleted from KMPL Mail & Official Gmail'
@@ -1997,6 +2152,8 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     mailStatus.accountEmail,
     refreshMailStatus,
     selectedDate,
+    me.name,
+    me.empId,
     onToast,
   ]);
 
@@ -2033,6 +2190,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       });
       if (aiRes.answer.trim()) {
         setDraftBody(aiRes.answer.trim());
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Mail',
+          action: `generated AI email draft${draftSubject.trim() ? ` for "${draftSubject.trim()}"` : ''}`,
+          target: draftTo.trim() || selectedDate,
+        });
         onToast('KEJMIN AI drafted the email body');
       }
     } catch (err) {
@@ -2040,7 +2204,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     } finally {
       setDraftAiGenerating(false);
     }
-  }, [draftAiGenerating, me.name, draftTo, draftSubject, draftBody, selectedDate, allItems, onToast]);
+  }, [draftAiGenerating, me.name, me.empId, draftTo, draftSubject, draftBody, selectedDate, allItems, onToast]);
 
   const headingDate = formatIstDateHeading(selectedDate);
   const myInitials = useMemo(() => getSenderInitials(me.name || 'KM'), [me.name]);

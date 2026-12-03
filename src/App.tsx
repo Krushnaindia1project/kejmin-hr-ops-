@@ -167,6 +167,23 @@ const preloadViewChunk = (v: ViewId) => {
   }
 };
 
+const VIEW_LABELS: Record<ViewId, string> = {
+  dash: 'Dashboard',
+  tasks: 'Tasks',
+  share: 'Share Folder',
+  att: 'Attendance',
+  flow: 'Workflow Builder',
+  kpi: 'KPI & Scores',
+  tickets: 'Tickets',
+  rep: 'Reports',
+  roles: 'Roles & Access',
+  blue: 'Blueprint',
+  usr: 'User Management',
+  log: 'Activity Log',
+  mail: 'Mail Update',
+  prof: 'My Profile',
+};
+
 const DEFAULT_SETTINGS: AttendanceSettings = {
   settingId: 'attendance',
   wd: [1, 2, 3, 4, 5, 6],
@@ -405,6 +422,29 @@ function KejminOpsApp() {
     }
   }, [me, activeEmpId]);
 
+  // Record session start once per browser tab when an already-authenticated user opens/reloads the workspace
+  const sessionLoggedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !me || authBusy) return;
+    const key = `${firebaseUser.uid}:${me.empId}`;
+    if (sessionLoggedRef.current === key) return;
+    sessionLoggedRef.current = key;
+    try {
+      const storageKey = `kj_sess_logged_${key}`;
+      if (sessionStorage.getItem(storageKey) === '1') return;
+      sessionStorage.setItem(storageKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+    void logAuditEvent({
+      actor: me.name,
+      actorUserId: me.empId,
+      category: 'Sign-in',
+      action: `opened active workspace session (${me.role} · ${me.location})`,
+      target: me.empId,
+    });
+  }, [authReady, firebaseUser, me, authBusy]);
+
   // Load private record (phone/2FA) for active user when available
   useEffect(() => {
     if (!firebaseUser || !me) {
@@ -545,13 +585,20 @@ function KejminOpsApp() {
       }
       setActiveEmpId(dir.empId);
       setActiveView('dash');
+      const key = `${fbUser.uid}:${dir.empId}`;
+      sessionLoggedRef.current = key;
+      try {
+        sessionStorage.setItem(`kj_sess_logged_${key}`, '1');
+      } catch {
+        // ignore
+      }
       await logAuditEvent({
         actor: dir.name,
         actorUserId: dir.empId,
         category: 'Sign-in',
-        action: 'signed in',
+        action: `signed in (${dir.role} · ${dir.branch} · ${dir.location})`,
         target: dir.empId,
-      }).catch(() => {});
+      });
       return null;
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
@@ -584,8 +631,16 @@ function KejminOpsApp() {
         category: 'Sign-in',
         action: 'signed out',
         target: me.empId,
-      }).catch(() => {});
+      });
+      try {
+        if (firebaseUser) {
+          sessionStorage.removeItem(`kj_sess_logged_${firebaseUser.uid}:${me.empId}`);
+        }
+      } catch {
+        // ignore
+      }
     }
+    sessionLoggedRef.current = null;
     try {
       localStorage.removeItem('kj');
     } catch {
@@ -594,7 +649,7 @@ function KejminOpsApp() {
     setActiveEmpId(null);
     clearDriveAccessToken();
     await signOut(auth).catch(() => {});
-  }, [me]);
+  }, [me, firebaseUser]);
 
   // Always keep LoginView and pre-auth LoadingScreen in Light Mode; apply user's selected theme inside authenticated workspace
   const effectiveTheme: 'light' | 'dark' =
@@ -640,18 +695,11 @@ function KejminOpsApp() {
     [roles]
   );
 
-  // Dedicated auditLog subscription for Developers — attached only when viewing Log/Reports/Profile or performing one-time role migration
-  const needsAuditLog =
-    activeView === 'log' ||
-    activeView === 'rep' ||
-    activeView === 'prof' ||
-    (roles.length > 0 && !hasV2RolePerms);
+  // Dedicated live auditLog subscription for Developers — kept continuously active while signed in so every record streams in real time
   useEffect(() => {
-    if (!authReady || !firebaseUser || (!isBootstrapAdmin && !isDev) || !needsAuditLog) {
-      if (!firebaseUser || (!isBootstrapAdmin && !isDev)) {
-        setAuditLogs([]);
-        setAuditLogsLoaded(false);
-      }
+    if (!authReady || !firebaseUser || (!isBootstrapAdmin && !isDev)) {
+      setAuditLogs([]);
+      setAuditLogsLoaded(false);
       return;
     }
     const unsub = subscribeAuditLog((items) => {
@@ -659,7 +707,7 @@ function KejminOpsApp() {
       setAuditLogsLoaded(true);
     });
     return () => unsub();
-  }, [authReady, firebaseUser, isBootstrapAdmin, isDev, needsAuditLog]);
+  }, [authReady, firebaseUser, isBootstrapAdmin, isDev]);
 
   // Keep server login-slot version cache synced whenever an Admin/Developer opens User Management or Profile
   useEffect(() => {
@@ -723,8 +771,17 @@ function KejminOpsApp() {
       showToast('Your role does not have WhatsApp access');
       return;
     }
+    if (me) {
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'WhatsApp',
+        action: 'opened WhatsApp link & status modal',
+        target: 'whatsapp_modal',
+      });
+    }
     setWaModalOpen(true);
-  }, [canAccessWhatsApp, showToast]);
+  }, [canAccessWhatsApp, me, showToast]);
 
   const handleSendWhatsAppReminder = useCallback(
     async (task: TaskDoc) => {
@@ -749,6 +806,15 @@ function KejminOpsApp() {
           next.add(task.taskId);
           return next;
         });
+        if (me) {
+          void logAuditEvent({
+            actor: me.name,
+            actorUserId: me.empId,
+            category: 'WhatsApp',
+            action: `sent WhatsApp task reminder to ${res.employeeName} (${formatWhatsAppPhoneDisplay(res.phone)}) for "${task.title}"`,
+            target: task.taskId,
+          });
+        }
         showToast(
           `WhatsApp reminder queued for ${res.employeeName} (${formatWhatsAppPhoneDisplay(res.phone)})`
         );
@@ -758,7 +824,7 @@ function KejminOpsApp() {
         );
       }
     },
-    [canAccessWhatsApp, whatsappStatus.status, userPhoneLookup, showToast]
+    [canAccessWhatsApp, whatsappStatus.status, userPhoneLookup, me, showToast]
   );
 
   const handleNotifyAllPending = useCallback(
@@ -800,6 +866,16 @@ function KejminOpsApp() {
         });
       }
 
+      if (me && (queued > 0 || skipped > 0)) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'WhatsApp',
+          action: `bulk notified pending task assignees via WhatsApp · ${queued} queued, ${skipped} skipped`,
+          target: 'whatsapp_bulk_pending',
+        });
+      }
+
       if (queued > 0 && skipped > 0) {
         showToast(
           `Queued ${queued} WhatsApp reminder${queued === 1 ? '' : 's'} · ${skipped} skipped (no phone number)`
@@ -816,7 +892,7 @@ function KejminOpsApp() {
         showToast('No pending tasks to notify');
       }
     },
-    [canAccessWhatsApp, whatsappStatus.status, userPhoneLookup, showToast]
+    [canAccessWhatsApp, whatsappStatus.status, userPhoneLookup, me, showToast]
   );
 
   // If live role permissions are updated and revoke access to the active view, return to dashboard immediately
@@ -953,48 +1029,66 @@ function KejminOpsApp() {
   }, [auditLogs, scoreEvents]);
 
   const handleNavigate = useCallback((v: ViewId) => {
-    if (v === 'log' && !isDev) {
+    const denyAccess = (label: string, toastText?: string) => {
+      if (toastText) showToast(toastText);
+      if (me) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'Security',
+          action: `attempted to open restricted module "${label}"`,
+          target: v,
+        });
+      }
       setActiveView('dash');
+    };
+
+    if (v === 'log' && !isDev) {
+      denyAccess(VIEW_LABELS.log);
       return;
     }
     if (v === 'usr' && !canManageUsers) {
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.usr);
       return;
     }
     if (v === 'roles' && !canViewRolesAccess) {
-      showToast('Your role does not have access to Roles & access');
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.roles, 'Your role does not have access to Roles & access');
       return;
     }
     if (v === 'flow' && !canCreateTasks && !canDesignPaths) {
-      showToast('Your role does not have permission to create tasks or design paths');
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.flow, 'Your role does not have permission to create tasks or design paths');
       return;
     }
     if (v === 'share' && !canAccessShareFolder) {
-      showToast('Your role does not have access to Share Folder');
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.share, 'Your role does not have access to Share Folder');
       return;
     }
     if (v === 'tickets' && !canAccessTickets) {
-      showToast('Your role does not have access to Tickets');
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.tickets, 'Your role does not have access to Tickets');
       return;
     }
     if (v === 'mail' && !canAccessMailUpdate) {
-      showToast('Your role does not have access to Mail update');
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.mail, 'Your role does not have access to Mail update');
       return;
     }
     if (v === 'rep' && !canViewReports) {
-      showToast('Your role does not have access to Reports');
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.rep, 'Your role does not have access to Reports');
       return;
     }
     if (v === 'blue' && !canViewBlueprint) {
-      showToast('Your role does not have access to Blueprint');
-      setActiveView('dash');
+      denyAccess(VIEW_LABELS.blue, 'Your role does not have access to Blueprint');
       return;
+    }
+    if (me && v !== activeView) {
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'Navigation',
+        action: `opened ${VIEW_LABELS[v] || v} page`,
+        target: v,
+        before: VIEW_LABELS[activeView] || activeView,
+        after: VIEW_LABELS[v] || v,
+      });
     }
     setActiveView(v);
     try {
@@ -1003,6 +1097,8 @@ function KejminOpsApp() {
       // ignore scroll errors
     }
   }, [
+    me,
+    activeView,
     isDev,
     canManageUsers,
     canViewRolesAccess,
@@ -1016,9 +1112,43 @@ function KejminOpsApp() {
     showToast,
   ]);
 
+  const handleSetTheme = useCallback(
+    (nextTheme: 'light' | 'dark') => {
+      setTheme((prev) => {
+        if (prev !== nextTheme && me) {
+          void logAuditEvent({
+            actor: me.name,
+            actorUserId: me.empId,
+            category: 'System',
+            action: `switched workspace theme to ${nextTheme === 'dark' ? 'Dark' : 'Light'} mode`,
+            target: 'theme',
+            before: prev,
+            after: nextTheme,
+          });
+        }
+        return nextTheme;
+      });
+    },
+    [me]
+  );
+
   const handleToggleTheme = useCallback(() => {
-    setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
-  }, []);
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      if (me) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'System',
+          action: `switched workspace theme to ${next === 'dark' ? 'Dark' : 'Light'} mode`,
+          target: 'theme',
+          before: prev,
+          after: next,
+        });
+      }
+      return next;
+    });
+  }, [me]);
 
   const handleCloseMobile = useCallback(() => {
     setMobileOpen(false);
@@ -1030,15 +1160,51 @@ function KejminOpsApp() {
 
   const handleOpenNotifications = useCallback(() => {
     setNotifsOpen(true);
-  }, []);
+    if (me) {
+      void logAuditEvent({
+        actor: me.name,
+        actorUserId: me.empId,
+        category: 'System',
+        action: 'opened notifications panel',
+        target: 'notifications',
+      });
+    }
+  }, [me]);
 
-  const handleMarkRead = useCallback(async (id: string) => {
-    await markNotificationRead(id).catch(() => {});
-  }, []);
+  const handleMarkRead = useCallback(
+    async (id: string) => {
+      const targetNotif = notifications.find((n) => n.notifId === id);
+      await markNotificationRead(id).catch(() => {});
+      if (me) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'System',
+          action: targetNotif
+            ? `marked notification read: "${targetNotif.title}"`
+            : `marked notification ${id} as read`,
+          target: id,
+        });
+      }
+    },
+    [notifications, me]
+  );
 
-  const handleMarkAllRead = useCallback(async (ids: string[]) => {
-    await markAllNotificationsRead(ids).catch(() => {});
-  }, []);
+  const handleMarkAllRead = useCallback(
+    async (ids: string[]) => {
+      await markAllNotificationsRead(ids).catch(() => {});
+      if (me && ids.length > 0) {
+        void logAuditEvent({
+          actor: me.name,
+          actorUserId: me.empId,
+          category: 'System',
+          action: `marked all ${ids.length} notification${ids.length === 1 ? '' : 's'} as read`,
+          target: 'notifications',
+        });
+      }
+    },
+    [me]
+  );
 
   const unreadNotifsCount = useMemo(() => {
     if (!me) return 0;
@@ -1082,7 +1248,7 @@ function KejminOpsApp() {
         canViewBlueprint={canViewBlueprint}
         activeView={activeView}
         theme={theme}
-        onSetTheme={setTheme}
+        onSetTheme={handleSetTheme}
         waitingOnMeCount={waitingOnMeCount}
         openTicketsCount={openTicketsCount}
         mobileOpen={mobileOpen}
@@ -1289,7 +1455,7 @@ function KejminOpsApp() {
                   ? `Daily task scheduled for ${created.effectiveDueAt}${params.dueTime ? ` at ${params.dueTime}` : ''} (excl. Sun & holidays)`
                   : 'Task created'
               );
-              setActiveView('tasks');
+              handleNavigate('tasks');
             }}
             onSaveTemplate={async (name, stages) => {
               if (!canDesignPaths) {
@@ -1336,7 +1502,7 @@ function KejminOpsApp() {
             holidays={holidays}
             settings={settings}
             locations={locations}
-            onNavigate={setActiveView}
+            onNavigate={handleNavigate}
             onClockIn={async () => {
               const t = await clockInToday(me);
               showToast(`Clocked in at ${t}`);
@@ -1370,10 +1536,11 @@ function KejminOpsApp() {
               showToast('Sticky note to-do added');
             }}
             onUpdateCalendarTodo={async (params) => {
-              await updateCalendarTodo(params);
+              await updateCalendarTodo({ ...params, actor: me });
             }}
             onDeleteCalendarTodo={async (todoId) => {
-              await deleteCalendarTodo(todoId);
+              const targetTodo = calendarTodos.find((t) => t.todoId === todoId);
+              await deleteCalendarTodo(todoId, { todo: targetTodo, actor: me });
               showToast('To-do removed');
             }}
             onExportAttendance={(meta) => {
@@ -1402,7 +1569,7 @@ function KejminOpsApp() {
             holidays={holidays}
             settings={settings}
             auditLogs={auditLogs}
-            onNavigate={setActiveView}
+            onNavigate={handleNavigate}
             onExportCsv={(meta) => {
               logAuditEvent({
                 actor: me.name,
@@ -1549,6 +1716,7 @@ function KejminOpsApp() {
 
       <WhatsAppModal
         open={waModalOpen && canAccessWhatsApp}
+        me={me}
         state={whatsappStatus}
         onStateChange={setWhatsappStatus}
         onClose={() => setWaModalOpen(false)}

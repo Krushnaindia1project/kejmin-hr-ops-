@@ -362,7 +362,7 @@ service cloud.firestore {
         data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 100 &&
         data.actorUserId is string && data.actorUserId.size() <= 40 &&
         data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
-        data.category in ['Sign-in', 'Task', 'User', 'Delete', 'Attendance', 'Role', 'Security', 'Export', 'Upload', 'Ticket'] &&
+        data.category in ['Sign-in', 'Navigation', 'Task', 'User', 'Delete', 'Attendance', 'Calendar', 'Role', 'Security', 'Export', 'Upload', 'Share', 'Ticket', 'Mail', 'WhatsApp', 'System'] &&
         data.action is string && data.action.size() >= 1 && data.action.size() <= 500 &&
         data.target is string && data.target.size() <= 160 &&
         data.before is string && data.before.size() <= 500 &&
