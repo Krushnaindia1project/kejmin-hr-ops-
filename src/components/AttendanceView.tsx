@@ -33,6 +33,7 @@ import {
 } from '../utils/crypto';
 
 interface AttendanceViewProps {
+  isActive?: boolean;
   me: DirectoryEntry;
   canSeeTeam: boolean;
   canCorrectAttendance: boolean;
@@ -102,23 +103,27 @@ const addMinsToTime = (hhmm: string, deltaMins: number): string => {
   return `${pad(Math.floor(normalized / 60))}:${pad(normalized % 60)}`;
 };
 
-const LiveSyncClock = React.memo(() => {
+const LiveSyncClock = React.memo(({ isActive = true }: { isActive?: boolean }) => {
   const [clockText, setClockText] = useState(() => new Date().toLocaleTimeString('en-IN'));
   useEffect(() => {
+    if (!isActive) return;
+    setClockText(new Date().toLocaleTimeString('en-IN'));
     const id = window.setInterval(() => {
       setClockText(new Date().toLocaleTimeString('en-IN'));
     }, 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [isActive]);
   return <span>Live Sync: {clockText}</span>;
 });
 
-const TimeClockDigits = React.memo(() => {
+const TimeClockDigits = React.memo(({ isActive = true }: { isActive?: boolean }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   useEffect(() => {
+    if (!isActive) return;
+    setNow(new Date());
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [isActive]);
   const tcHour12 = now.getHours() % 12 || 12;
   const tcMinStr = pad(now.getMinutes());
   const tcSecStr = pad(now.getSeconds());
@@ -137,6 +142,7 @@ const TimeClockDigits = React.memo(() => {
 });
 
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
+  isActive = true,
   me,
   canSeeTeam,
   canCorrectAttendance,
@@ -218,15 +224,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   }, [settings]);
 
   useEffect(() => {
+    const sweep = window.setTimeout(() => setRingMounted(true), 100);
+    return () => window.clearTimeout(sweep);
+  }, []);
+
+  useEffect(() => {
+    if (!isActive) return;
+    setNowDate(new Date());
     const id = window.setInterval(() => {
       setNowDate(new Date());
     }, 30_000);
-    const sweep = window.setTimeout(() => setRingMounted(true), 100);
-    return () => {
-      window.clearInterval(id);
-      window.clearTimeout(sweep);
-    };
-  }, []);
+    return () => window.clearInterval(id);
+  }, [isActive]);
 
   const isDeveloper = isDeveloperRole(me.role);
   const canBrowseEmployees = canSeeTeam || canCorrectAttendance;
@@ -381,7 +390,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
   };
 
-  const myRecordsMap = useMemo(() => recordsByEmpAndDate[me.name] || {}, [recordsByEmpAndDate, me.name]);
+  const myRecordsMap = useMemo(
+    () => ({ ...(recordsByEmpAndDate[me.name] || {}), ...(recordsByEmpAndDate[me.empId] || {}) }),
+    [recordsByEmpAndDate, me.name, me.empId]
+  );
   const myTodayRec = myRecordsMap[td];
   const onBreakNow = isOnActiveBreak(myTodayRec);
   const liveHours = calcLiveWorkedHours(myTodayRec);
@@ -1187,7 +1199,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         {rightSlot || (
           <div className="att-sync-pill">
             <span className="att-live-dot" aria-hidden="true" />
-            <LiveSyncClock />
+            <LiveSyncClock isActive={isActive} />
           </div>
         )}
       </div>
@@ -1410,7 +1422,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </span>
               </div>
 
-              <TimeClockDigits />
+              <TimeClockDigits isActive={isActive} />
 
               <div className="att-tc-days" id="wk">
                 {weekCircles.map((wc, idx) => {
@@ -1439,7 +1451,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   type="button"
                   className="att-tc-btn primary"
                   id="ci"
-                  disabled={busy || !!myTodayRec}
+                  disabled={busy || (!!myTodayRec && !!myTodayRec.in && !myTodayRec.out)}
                   onClick={async () => {
                     setBusy(true);
                     try {
@@ -1449,7 +1461,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     }
                   }}
                 >
-                  Clock in
+                  {myTodayRec?.out ? 'Clock in again' : 'Clock in'}
                 </button>
                 <button
                   type="button"

@@ -8,6 +8,7 @@ import {
   TaskDoc,
   ViewId,
 } from '../types';
+import { useFullscreenMode } from '../utils/fullscreen';
 
 interface TopbarProps {
   me: DirectoryEntry;
@@ -41,6 +42,7 @@ const VIEW_TITLES: Record<ViewId, string> = {
   prof: 'My Profile',
   log: 'Activity Log',
   blue: 'Blueprint',
+  agent: 'Krishna 2.0',
 };
 
 type AlertTab = 'all' | 'unread' | 'read';
@@ -119,48 +121,58 @@ export const Topbar: React.FC<TopbarProps> = React.memo(({
   const [activeTab, setActiveTab] = useState<AlertTab>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
+  const { isFullscreen, toggleFullscreen } = useFullscreenMode();
+
+  const unreadCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < notifications.length; i++) {
+      const n = notifications[i];
+      if (n.recipientName === me.name && !n.read) count++;
+    }
+    return count;
+  }, [notifications, me.name]);
 
   const taskPriorityMap = useMemo(() => {
     const map = new Map<string, Priority>();
-    if (tasks) {
-      for (const t of tasks) {
-        if (t.taskId && t.priority) map.set(t.taskId, t.priority);
-      }
+    if (!notifsOpen || !tasks) return map;
+    for (const t of tasks) {
+      if (t.taskId && t.priority) map.set(t.taskId, t.priority);
     }
     return map;
-  }, [tasks]);
+  }, [notifsOpen, tasks]);
 
   const ticketPriorityMap = useMemo(() => {
     const map = new Map<string, Priority>();
-    if (supportTickets) {
-      for (const t of supportTickets) {
-        if (t.ticketId && t.pri) map.set(t.ticketId, t.pri);
-      }
+    if (!notifsOpen || !supportTickets) return map;
+    for (const t of supportTickets) {
+      if (t.ticketId && t.pri) map.set(t.ticketId, t.pri);
     }
     return map;
-  }, [supportTickets]);
+  }, [notifsOpen, supportTickets]);
 
-  const myNotifs = useMemo(
-    () =>
-      notifications
-        .filter((n) => n.recipientName === me.name)
-        .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
-        .map((n) => ({
-          ...n,
-          resolvedPriority: resolveAlertPriority(n, taskPriorityMap, ticketPriorityMap),
-        })),
-    [notifications, me.name, taskPriorityMap, ticketPriorityMap]
+  const myNotifs = useMemo(() => {
+    if (!notifsOpen) return [];
+    return notifications
+      .filter((n) => n.recipientName === me.name)
+      .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
+      .map((n) => ({
+        ...n,
+        resolvedPriority: resolveAlertPriority(n, taskPriorityMap, ticketPriorityMap),
+      }));
+  }, [notifsOpen, notifications, me.name, taskPriorityMap, ticketPriorityMap]);
+
+  const unreadNotifs = useMemo(
+    () => (notifsOpen ? myNotifs.filter((n) => !n.read) : []),
+    [notifsOpen, myNotifs]
   );
-
-  const unreadNotifs = useMemo(() => myNotifs.filter((n) => !n.read), [myNotifs]);
-  const unreadCount = unreadNotifs.length;
-  const readCount = myNotifs.length - unreadCount;
+  const readCount = Math.max(0, myNotifs.length - unreadCount);
 
   const filteredNotifs = useMemo(() => {
+    if (!notifsOpen) return [];
     if (activeTab === 'unread') return unreadNotifs;
     if (activeTab === 'read') return myNotifs.filter((n) => n.read);
     return myNotifs;
-  }, [activeTab, myNotifs, unreadNotifs]);
+  }, [notifsOpen, activeTab, myNotifs, unreadNotifs]);
 
   // Default to unread tab only when transitioning from closed -> open
   const prevNotifsOpenRef = useRef(false);
@@ -250,7 +262,48 @@ export const Topbar: React.FC<TopbarProps> = React.memo(({
           </div>
         </div>
 
-        <div className="top-r" style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <div className="top-r" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="btn pc-fs-mode-btn"
+            style={{
+              display: 'none',
+              alignItems: 'center',
+              gap: 6,
+              padding: '7px 14px',
+              fontSize: '13px',
+              fontWeight: 600,
+            }}
+            onClick={() => void toggleFullscreen()}
+            title={isFullscreen ? 'Exit full screen mode' : 'Enter full screen mode'}
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {isFullscreen ? (
+                <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+              ) : (
+                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+              )}
+            </svg>
+            <span>{isFullscreen ? 'NORMAL' : 'FULL SCREEN'}</span>
+          </button>
+          <button
+            type="button"
+            className={`th-btn top-fs-btn${isFullscreen ? ' is-fs' : ''}`}
+            aria-pressed={isFullscreen}
+            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen mode'}
+            title={isFullscreen ? 'Exit full screen' : 'Full screen mode'}
+            onClick={() => void toggleFullscreen()}
+          >
+            {isFullscreen ? (
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+              </svg>
+            )}
+          </button>
           <button
             type="button"
             className={`th-btn${theme === 'dark' ? ' is-dark' : ''}`}

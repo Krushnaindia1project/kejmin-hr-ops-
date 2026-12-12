@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DirectoryEntry, ViewId } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   me: DirectoryEntry;
@@ -112,13 +113,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   };
 
   const clickNav = (v: ViewId) => {
-    onNavigate(v);
     onCloseMobile();
+    onNavigate(v);
   };
 
   const preload = (v: ViewId) => {
     onPreloadView?.(v);
   };
+
+  const preloadProps = (v: ViewId) => ({
+    onMouseEnter: () => preload(v),
+    onFocus: () => preload(v),
+    onTouchStart: () => preload(v),
+    onPointerDown: () => preload(v),
+  });
 
   return (
     <>
@@ -157,16 +165,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       >
         <div className="logo sbl" style={{ padding: '4px 8px 14px' }}>
           <div
-            className={`lg${me.photoUrl ? ' ph' : ''}`}
+            className={`lg${me.photoUrl && me.photoUrl.trim().length > 0 ? ' ph' : ''}`}
             style={{
               width: 38,
               height: 38,
-              backgroundImage: me.photoUrl ? `url("${me.photoUrl}")` : undefined,
+              backgroundImage: me.photoUrl && me.photoUrl.trim().length > 0 ? `url("${me.photoUrl}")` : undefined,
               backgroundSize: 'cover',
               backgroundPosition: 'center',
             }}
           >
-            KM
+            {me.photoUrl && me.photoUrl.trim().length > 0 ? '' : 'KM'}
           </div>
           <div className="sbb">
             <b>KEJMIN OPS</b>
@@ -207,163 +215,143 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </button>
         </div>
 
-        <button
-          type="button"
-          className="m-sb-profile"
-          onClick={() => clickNav('prof')}
-        >
-          <span
-            className={`av${me.photoUrl ? ' ph' : ''}`}
-            style={{
-              width: 40,
-              height: 40,
-              fontSize: 15,
-              flex: 'none',
-              backgroundImage: me.photoUrl ? `url("${me.photoUrl}")` : undefined,
-            }}
-          >
-            {me.name[0]}
-          </span>
-          <span className="m-sb-prof-copy">
-            <b>{me.name}</b>
-            <small>{me.role} · {me.location}</small>
-          </span>
-        </button>
-
         <div className={`nav${activeView === 'dash' ? ' on' : ''}`} data-v="dash" onClick={() => clickNav('dash')}>
-          <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="3" width="7" height="7" rx="1" />
-            <rect x="14" y="3" width="7" height="7" rx="1" />
-            <rect x="3" y="14" width="7" height="7" rx="1" />
-            <rect x="14" y="14" width="7" height="7" rx="1" />
-          </svg>
-          <span className="nt">Dashboard</span>
-        </div>
+              <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1" />
+                <rect x="14" y="3" width="7" height="7" rx="1" />
+                <rect x="3" y="14" width="7" height="7" rx="1" />
+                <rect x="14" y="14" width="7" height="7" rx="1" />
+              </svg>
+              <span className="nt">Dashboard</span>
+            </div>
 
-        {canViewReports && (
-          <div className={`nav${activeView === 'rep' ? ' on' : ''}`} data-v="rep" onMouseEnter={() => preload('rep')} onFocus={() => preload('rep')} onClick={() => clickNav('rep')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 3h8l4 4v14H6z" />
-              <path d="M14 3v4h4M9 13h6M9 17h6" />
-            </svg>
-            <span className="nt">Reports</span>
-          </div>
-        )}
-
-        <div className={`nav${activeView === 'att' ? ' on' : ''}`} data-v="att" onMouseEnter={() => preload('att')} onFocus={() => preload('att')} onClick={() => clickNav('att')}>
-          <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-          <span className="nt">Attendance</span>
-        </div>
-
-        <div className={`nav${activeView === 'tasks' ? ' on' : ''}`} data-v="tasks" onMouseEnter={() => preload('tasks')} onFocus={() => preload('tasks')} onClick={() => clickNav('tasks')}>
-          <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M9 6h11M9 12h11M9 18h11" />
-            <path d="M3.5 6l1.5 1.5L7 5M3.5 12l1.5 1.5L7 11M3.5 18l1.5 1.5L7 17" />
-          </svg>
-          <span className="nt">Tasks</span>
-          {waitingOnMeCount > 0 && (
-            <span className="m-nav-cnt" aria-label={`${waitingOnMeCount} waiting on you`}>
-              {waitingOnMeCount > 99 ? '99+' : waitingOnMeCount}
-            </span>
-          )}
-        </div>
-
-        {canAccessShareFolder && (
-          <div className={`nav${activeView === 'share' ? ' on' : ''}`} data-v="share" onMouseEnter={() => preload('share')} onFocus={() => preload('share')} onClick={() => clickNav('share')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
-              <path d="M12 11v5M9.5 13.5L12 11l2.5 2.5" />
-            </svg>
-            <span className="nt">Share Folder</span>
-          </div>
-        )}
-
-        {(canCreateTasks || canDesignPaths) && (
-          <div className={`nav${activeView === 'flow' ? ' on' : ''}`} data-v="flow" onMouseEnter={() => preload('flow')} onFocus={() => preload('flow')} onClick={() => clickNav('flow')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="3" y="3" width="6" height="6" rx="1" />
-              <rect x="15" y="15" width="6" height="6" rx="1" />
-              <path d="M6 9v3a3 3 0 003 3h6" />
-            </svg>
-            <span className="nt">Workflow builder</span>
-          </div>
-        )}
-
-        <div className={`nav${activeView === 'kpi' ? ' on' : ''}`} data-v="kpi" onMouseEnter={() => preload('kpi')} onFocus={() => preload('kpi')} onClick={() => clickNav('kpi')}>
-          <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M5 20V11M12 20V4M19 20v-6" />
-          </svg>
-          <span className="nt">KPI &amp; scores</span>
-        </div>
-
-        {canAccessTickets && (
-          <div className={`nav${activeView === 'tickets' ? ' on' : ''}`} data-v="tickets" onMouseEnter={() => preload('tickets')} onFocus={() => preload('tickets')} onClick={() => clickNav('tickets')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 8a2 2 0 012-2h14a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 000-4V8z" />
-              <path d="M10 6v12" strokeDasharray="2 2" />
-            </svg>
-            <span className="nt">Tickets</span>
-            {openTicketsCount > 0 && (
-              <span className="m-nav-cnt" aria-label={`${openTicketsCount} open tickets`}>
-                {openTicketsCount > 99 ? '99+' : openTicketsCount}
-              </span>
+            {canViewReports && (
+              <div className={`nav${activeView === 'rep' ? ' on' : ''}`} data-v="rep" {...preloadProps('rep')} onClick={() => clickNav('rep')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 3h8l4 4v14H6z" />
+                  <path d="M14 3v4h4M9 13h6M9 17h6" />
+                </svg>
+                <span className="nt">Reports</span>
+              </div>
             )}
-          </div>
-        )}
 
-        {canViewRolesAccess && (
-          <div className={`nav${activeView === 'roles' ? ' on' : ''}`} data-v="roles" onMouseEnter={() => preload('roles')} onFocus={() => preload('roles')} onClick={() => clickNav('roles')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
-            </svg>
-            <span className="nt">Roles &amp; access</span>
-          </div>
-        )}
+            <div className={`nav${activeView === 'att' ? ' on' : ''}`} data-v="att" {...preloadProps('att')} onClick={() => clickNav('att')}>
+              <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+              <span className="nt">Attendance</span>
+            </div>
 
-        {canManageUsers && (
-          <div className={`nav${activeView === 'usr' ? ' on' : ''}`} data-v="usr" id="nusr" onMouseEnter={() => preload('usr')} onFocus={() => preload('usr')} onClick={() => clickNav('usr')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="9" cy="8" r="3.5" />
-              <path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6" />
-              <path d="M16 4.5a3.5 3.5 0 010 7M18 14c2 .7 3.5 2.6 3.5 6" />
-            </svg>
-            <span className="nt">User management</span>
-          </div>
-        )}
+            <div className={`nav${activeView === 'tasks' ? ' on' : ''}`} data-v="tasks" {...preloadProps('tasks')} onClick={() => clickNav('tasks')}>
+              <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 6h11M9 12h11M9 18h11" />
+                <path d="M3.5 6l1.5 1.5L7 5M3.5 12l1.5 1.5L7 11M3.5 18l1.5 1.5L7 17" />
+              </svg>
+              <span className="nt">Tasks</span>
+              {waitingOnMeCount > 0 && (
+                <span className="m-nav-cnt" aria-label={`${waitingOnMeCount} waiting on you`}>
+                  {waitingOnMeCount > 99 ? '99+' : waitingOnMeCount}
+                </span>
+              )}
+            </div>
 
-        {isDev && (
-          <div className={`nav${activeView === 'log' ? ' on' : ''}`} data-v="log" id="nlog" onMouseEnter={() => preload('log')} onFocus={() => preload('log')} onClick={() => clickNav('log')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <path d="M7 9l3 3-3 3M12 16h5" />
-            </svg>
-            <span className="nt">Log</span>
-          </div>
-        )}
+            {canAccessShareFolder && (
+              <div className={`nav${activeView === 'share' ? ' on' : ''}`} data-v="share" {...preloadProps('share')} onClick={() => clickNav('share')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+                  <path d="M12 11v5M9.5 13.5L12 11l2.5 2.5" />
+                </svg>
+                <span className="nt">Share Folder</span>
+              </div>
+            )}
 
-        {canAccessMailUpdate && (
-          <div className={`nav${activeView === 'mail' ? ' on' : ''}`} data-v="mail" onMouseEnter={() => preload('mail')} onFocus={() => preload('mail')} onClick={() => clickNav('mail')}>
-            <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="3" y="5" width="18" height="14" rx="2" />
-              <path d="M3 7l9 6 9-6" />
-            </svg>
-            <span className="nt">Mail update</span>
-          </div>
-        )}
+            {(canCreateTasks || canDesignPaths) && (
+              <div className={`nav${activeView === 'flow' ? ' on' : ''}`} data-v="flow" {...preloadProps('flow')} onClick={() => clickNav('flow')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="3" width="6" height="6" rx="1" />
+                  <rect x="15" y="15" width="6" height="6" rx="1" />
+                  <path d="M6 9v3a3 3 0 003 3h6" />
+                </svg>
+                <span className="nt">Workflow builder</span>
+              </div>
+            )}
 
-        <div className={`nav${activeView === 'prof' ? ' on' : ''}`} data-v="prof" onMouseEnter={() => preload('prof')} onFocus={() => preload('prof')} onClick={() => clickNav('prof')}>
-          <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="8" r="4" />
-            <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" />
-          </svg>
-          <span className="nt">My profile</span>
-        </div>
+            <div className={`nav${activeView === 'kpi' ? ' on' : ''}`} data-v="kpi" {...preloadProps('kpi')} onClick={() => clickNav('kpi')}>
+              <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 20V11M12 20V4M19 20v-6" />
+              </svg>
+              <span className="nt">KPI &amp; scores</span>
+            </div>
+
+            {canAccessTickets && (
+              <div className={`nav${activeView === 'tickets' ? ' on' : ''}`} data-v="tickets" {...preloadProps('tickets')} onClick={() => clickNav('tickets')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 8a2 2 0 012-2h14a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 000-4V8z" />
+                  <path d="M10 6v12" strokeDasharray="2 2" />
+                </svg>
+                <span className="nt">Tickets</span>
+                {openTicketsCount > 0 && (
+                  <span className="m-nav-cnt" aria-label={`${openTicketsCount} open tickets`}>
+                    {openTicketsCount > 99 ? '99+' : openTicketsCount}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {canViewRolesAccess && (
+              <div className={`nav${activeView === 'roles' ? ' on' : ''}`} data-v="roles" {...preloadProps('roles')} onClick={() => clickNav('roles')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
+                </svg>
+                <span className="nt">Roles &amp; access</span>
+              </div>
+            )}
+
+            {canManageUsers && (
+              <div className={`nav${activeView === 'usr' ? ' on' : ''}`} data-v="usr" id="nusr" {...preloadProps('usr')} onClick={() => clickNav('usr')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="9" cy="8" r="3.5" />
+                  <path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6" />
+                  <path d="M16 4.5a3.5 3.5 0 010 7M18 14c2 .7 3.5 2.6 3.5 6" />
+                </svg>
+                <span className="nt">User management</span>
+              </div>
+            )}
+
+            {isDev && (
+              <div className={`nav${activeView === 'log' ? ' on' : ''}`} data-v="log" id="nlog" {...preloadProps('log')} onClick={() => clickNav('log')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M7 9l3 3-3 3M12 16h5" />
+                </svg>
+                <span className="nt">Log</span>
+              </div>
+            )}
+
+            {canAccessMailUpdate && (
+              <div className={`nav${activeView === 'mail' ? ' on' : ''}`} data-v="mail" {...preloadProps('mail')} onClick={() => clickNav('mail')}>
+                <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="14" rx="2" />
+                  <path d="M3 7l9 6 9-6" />
+                </svg>
+                <span className="nt">Mail update</span>
+              </div>
+            )}
+
+            <div className={`nav${activeView === 'prof' ? ' on' : ''}`} data-v="prof" {...preloadProps('prof')} onClick={() => clickNav('prof')}>
+              <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="8" r="4" />
+                <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" />
+              </svg>
+              <span className="nt">My profile</span>
+            </div>
 
         <div style={{ flex: 1 }} />
         <div className="sb-foot">
+          <div className="m-only-pwa">
+            <PWAInstallButton variant="drawer" />
+          </div>
           <div className="sb-theme-sw" role="group" aria-label="Color theme">
             <button
               type="button"
@@ -385,6 +373,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 <circle cx="12" cy="12" r="4" />
                 <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
               </svg>
+              <span className="m-th-lbl">Light</span>
             </button>
             <button
               type="button"
@@ -405,10 +394,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
               </svg>
+              <span className="m-th-lbl">Dark</span>
             </button>
           </div>
           {canViewBlueprint && (
-            <div className={`nav${activeView === 'blue' ? ' on' : ''}`} data-v="blue" onMouseEnter={() => preload('blue')} onFocus={() => preload('blue')} onClick={() => clickNav('blue')}>
+            <div className={`nav${activeView === 'blue' ? ' on' : ''}`} data-v="blue" {...preloadProps('blue')} onClick={() => clickNav('blue')}>
               <svg className="ni" viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12 3l9 5-9 5-9-5z" />
                 <path d="M3 13l9 5 9-5" />

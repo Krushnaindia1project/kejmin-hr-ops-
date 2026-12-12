@@ -4,6 +4,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromCache,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -184,6 +186,25 @@ export function subscribeAuditLog(
   );
 }
 
+const LOCAL_ATT_KEY = 'kj_local_attendance_v1';
+
+export function getLocalAttendanceRecords(): AttendanceRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_ATT_KEY);
+    return raw ? (JSON.parse(raw) as AttendanceRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalAttendanceRecord(rec: AttendanceRecord): void {
+  try {
+    const existing = getLocalAttendanceRecords().filter((r) => r.recordId !== rec.recordId);
+    const updated = [rec, ...existing].slice(0, 40);
+    localStorage.setItem(LOCAL_ATT_KEY, JSON.stringify(updated));
+  } catch {}
+}
+
 export function subscribeCoreOrgData(subs: {
   onDirectory: (items: DirectoryEntry[]) => void;
   onRoles: (items: RoleDefinition[]) => void;
@@ -211,7 +232,38 @@ export function subscribeCoreOrgData(subs: {
   subCol<OrgUnit>('branches', subs.onBranches);
   subCol<OrgUnit>('locations', subs.onLocations);
   subCol<TaskDoc>('tasks', subs.onTasks);
-  subCol<AttendanceRecord>('attendance', subs.onAttendance);
+
+  // Robust attendance subscription with optimistic local cache merge
+  const qAtt = query(collection(db, 'attendance'), where('orgId', '==', ORG_ID));
+  unsubs.push(
+    onSnapshot(
+      qAtt,
+      (snap) => {
+        const remote = snap.docs.map((d) => d.data() as AttendanceRecord);
+        const locals = getLocalAttendanceRecords();
+        const mergedMap = new Map<string, AttendanceRecord>();
+        remote.forEach((r) => mergedMap.set(r.recordId, r));
+        const td = todayStr();
+        locals.forEach((l) => {
+          const ex = mergedMap.get(l.recordId);
+          if (!ex) {
+            mergedMap.set(l.recordId, l);
+          } else if (l.date === td) {
+            if (l.out && !ex.out) mergedMap.set(l.recordId, { ...ex, ...l });
+            else if ((l.breaks || []).length > (ex.breaks || []).length) mergedMap.set(l.recordId, { ...ex, ...l });
+            else if (l.in && !ex.in) mergedMap.set(l.recordId, { ...ex, ...l });
+          }
+        });
+        subs.onAttendance(Array.from(mergedMap.values()));
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'attendance');
+        const locals = getLocalAttendanceRecords();
+        if (locals.length > 0) subs.onAttendance(locals);
+      }
+    )
+  );
+
   subCol<NotificationDoc>('notifications', subs.onNotifications);
 
   const settingsRef = doc(db, 'settings', 'attendance');
@@ -791,7 +843,38 @@ export async function getDirectoryEntryByEmpId(empId: string): Promise<Directory
   }
 }
 
+export async function getDirectoryEntryByEmpIdFast(
+  empId: string
+): Promise<{ entry: DirectoryEntry | null; fromCache: boolean }> {
+  const docId = safeDocId(empId);
+  const ref = doc(db, 'directory', docId);
+  try {
+    const cached = await getDocFromCache(ref);
+    if (cached.exists()) {
+      return { entry: cached.data() as DirectoryEntry, fromCache: true };
+    }
+  } catch {
+    // Cache miss — fall through to server
+  }
+  try {
+    const snap = await getDoc(ref);
+    return { entry: snap.exists() ? (snap.data() as DirectoryEntry) : null, fromCache: false };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `directory/${docId}`);
+  }
+}
+
+export async function getDirectoryEntryByEmpIdFromServer(
+  empId: string
+): Promise<DirectoryEntry | null> {
+  const docId = safeDocId(empId);
+  const snap = await getDocFromServer(doc(db, 'directory', docId));
+  return snap.exists() ? (snap.data() as DirectoryEntry) : null;
+}
+
 export async function fetchLoginSlotVersion(empId: string): Promise<number> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 1500) : null;
   try {
     const res = await fetch('/api/auth/login-slot', {
       method: 'POST',
@@ -799,6 +882,7 @@ export async function fetchLoginSlotVersion(empId: string): Promise<number> {
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ empId: empId.trim().toLowerCase() }),
+      signal: controller?.signal,
     });
     if (!res.ok) return 1;
     const data = (await res.json()) as { version?: number };
@@ -807,6 +891,8 @@ export async function fetchLoginSlotVersion(empId: string): Promise<number> {
       : 1;
   } catch {
     return 1;
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
   }
 }
 
@@ -1522,49 +1608,69 @@ export async function saveWorkflowPathTemplate(params: {
 
 // ===== ATTENDANCE =====
 
-export async function clockInToday(actor: DirectoryEntry): Promise<string> {
+export async function clockInToday(actor: DirectoryEntry): Promise<{ time: string; record: AttendanceRecord }> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated');
   const date = todayStr();
   const time = nowTimeStr();
   const recordId = safeDocId(`${actor.empId}_${date}`);
+  const cleanLoc = (actor.location || 'Head Office').trim().slice(0, 60) || 'Head Office';
+  const cleanName = (actor.name || actor.empId || 'Employee').trim().slice(0, 100);
+
+  const localRecord: AttendanceRecord = {
+    recordId,
+    uid: actor.empId,
+    employeeName: cleanName,
+    date,
+    in: time,
+    out: '',
+    breaks: [],
+    location: cleanLoc,
+    note: '',
+    correctedBy: '',
+    actorUid: uid,
+    orgId: ORG_ID,
+  };
+
+  saveLocalAttendanceRecord(localRecord);
 
   try {
-    await setDoc(doc(db, 'attendance', recordId), {
-      recordId,
-      uid: actor.empId,
-      employeeName: actor.name.slice(0, 100),
-      date,
-      in: time,
-      out: '',
-      breaks: [],
-      location: actor.location.slice(0, 60),
-      note: '',
-      correctedBy: '',
-      actorUid: uid,
-      orgId: ORG_ID,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const docRef = doc(db, 'attendance', recordId);
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      await updateDoc(docRef, {
+        in: time,
+        out: '',
+        breaks: [],
+        location: cleanLoc,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        ...localRecord,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `attendance/${recordId}`);
+    handleFirestoreError(error, OperationType.WRITE, `attendance/${recordId}`);
   }
 
-  await logAuditEvent({
-    actor: actor.name,
+  void logAuditEvent({
+    actor: cleanName,
     actorUserId: actor.empId,
     category: 'Attendance',
     action: `clocked in at ${time}`,
     target: recordId,
-  });
+  }).catch(() => {});
 
-  return time;
+  return { time, record: localRecord };
 }
 
 export async function toggleBreakToday(
   rec: AttendanceRecord,
   actor: DirectoryEntry
-): Promise<{ started: boolean; time: string }> {
+): Promise<{ started: boolean; time: string; record: AttendanceRecord }> {
   const time = nowTimeStr();
   const breaks = [...(rec.breaks || [])];
   const last = breaks[breaks.length - 1];
@@ -1579,6 +1685,13 @@ export async function toggleBreakToday(
     started = true;
   }
 
+  const updatedRec: AttendanceRecord = {
+    ...rec,
+    breaks,
+  };
+
+  saveLocalAttendanceRecord(updatedRec);
+
   try {
     await updateDoc(doc(db, 'attendance', rec.recordId), {
       breaks,
@@ -1588,25 +1701,33 @@ export async function toggleBreakToday(
     handleFirestoreError(error, OperationType.UPDATE, `attendance/${rec.recordId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: actor.name,
     actorUserId: actor.empId,
     category: 'Attendance',
     action: started ? `started break at ${time}` : `ended break at ${time}`,
     target: rec.recordId,
-  });
+  }).catch(() => {});
 
-  return { started, time };
+  return { started, time, record: updatedRec };
 }
 
 export async function clockOutToday(
   rec: AttendanceRecord,
   actor: DirectoryEntry,
   workedLabel: string
-): Promise<string> {
+): Promise<{ time: string; record: AttendanceRecord }> {
   const time = nowTimeStr();
   // Auto-close any open break on clock out
   const breaks = (rec.breaks || []).map((b) => (b.endsWith('-') ? `${b}${time}` : b));
+
+  const updatedRec: AttendanceRecord = {
+    ...rec,
+    out: time,
+    breaks,
+  };
+
+  saveLocalAttendanceRecord(updatedRec);
 
   try {
     await updateDoc(doc(db, 'attendance', rec.recordId), {
@@ -1618,15 +1739,15 @@ export async function clockOutToday(
     handleFirestoreError(error, OperationType.UPDATE, `attendance/${rec.recordId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: actor.name,
     actorUserId: actor.empId,
     category: 'Attendance',
     action: `clocked out at ${time} · ${workedLabel} worked`,
     target: rec.recordId,
-  });
+  }).catch(() => {});
 
-  return time;
+  return { time, record: updatedRec };
 }
 
 export async function correctAttendanceRecord(params: {
@@ -1637,14 +1758,35 @@ export async function correctAttendanceRecord(params: {
   reason: string;
   existingRec?: AttendanceRecord;
   actor: DirectoryEntry;
-}): Promise<void> {
+}): Promise<AttendanceRecord> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Not authenticated');
   const recordId = safeDocId(`${params.targetEmployee.empId}_${params.date}`);
+  const cleanLoc = (params.targetEmployee.location || 'Head Office').trim().slice(0, 60) || 'Head Office';
+  const cleanName = (params.targetEmployee.name || params.targetEmployee.empId || 'Employee').trim().slice(0, 100);
+
+  const updatedRec: AttendanceRecord = {
+    recordId,
+    uid: params.targetEmployee.empId,
+    employeeName: cleanName,
+    date: params.date,
+    in: params.inTime,
+    out: params.outTime,
+    breaks: params.existingRec?.breaks || [],
+    location: cleanLoc,
+    note: params.reason.trim().slice(0, 300),
+    correctedBy: params.actor.name.slice(0, 100),
+    actorUid: uid,
+    orgId: ORG_ID,
+  };
+
+  saveLocalAttendanceRecord(updatedRec);
 
   try {
-    if (params.existingRec) {
-      await updateDoc(doc(db, 'attendance', recordId), {
+    const docRef = doc(db, 'attendance', recordId);
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      await updateDoc(docRef, {
         in: params.inTime,
         out: params.outTime,
         note: params.reason.trim().slice(0, 300),
@@ -1652,19 +1794,8 @@ export async function correctAttendanceRecord(params: {
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(doc(db, 'attendance', recordId), {
-        recordId,
-        uid: params.targetEmployee.empId,
-        employeeName: params.targetEmployee.name.slice(0, 100),
-        date: params.date,
-        in: params.inTime,
-        out: params.outTime,
-        breaks: [],
-        location: params.targetEmployee.location.slice(0, 60),
-        note: params.reason.trim().slice(0, 300),
-        correctedBy: params.actor.name.slice(0, 100),
-        actorUid: uid,
-        orgId: ORG_ID,
+      await setDoc(docRef, {
+        ...updatedRec,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1673,7 +1804,7 @@ export async function correctAttendanceRecord(params: {
     handleFirestoreError(error, OperationType.WRITE, `attendance/${recordId}`);
   }
 
-  await logAuditEvent({
+  void logAuditEvent({
     actor: params.actor.name,
     actorUserId: params.actor.empId,
     category: 'Attendance',
@@ -1681,7 +1812,9 @@ export async function correctAttendanceRecord(params: {
     target: recordId,
     before: params.existingRec ? `${params.existingRec.in}-${params.existingRec.out}` : 'none',
     after: `${params.inTime}-${params.outTime}`,
-  });
+  }).catch(() => {});
+
+  return updatedRec;
 }
 
 export async function saveAttendanceSettings(
@@ -2853,6 +2986,19 @@ export async function deleteSharedFileRecord(params: {
     await deleteDoc(doc(db, 'sharedFiles', params.file.fileId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `sharedFiles/${params.file.fileId}`);
+  }
+
+  // Purge processed file data from backend AI Knowledge Base
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      void fetch(`/api/share/processed-file/${encodeURIComponent(params.file.fileId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+  } catch {
+    // non-blocking
   }
 
   void logAuditEvent({

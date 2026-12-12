@@ -14,8 +14,10 @@ import {
   UserPhoneLookupIndex,
 } from '../services/whatsappService';
 import { StrataArt } from './StrataArt';
+import { useFullscreenMode } from '../utils/fullscreen';
 
 interface DashboardViewProps {
+  isActive?: boolean;
   me: DirectoryEntry;
   myTasks: TaskDoc[];
   branches: string[];
@@ -39,22 +41,27 @@ interface DashboardViewProps {
 
 type WorkloadPeriod = 'all' | 'week' | 'month';
 
-const DashboardClock = React.memo(() => {
+const DashboardClock = React.memo(({ isActive = true }: { isActive?: boolean }) => {
   const [nowTime, setNowTime] = useState(() =>
     new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
   );
   useEffect(() => {
+    if (!isActive) return;
+    setNowTime(
+      new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+    );
     const id = window.setInterval(() => {
       setNowTime(
         new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
       );
     }, 30_000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [isActive]);
   return <span>IST {nowTime.toUpperCase()}</span>;
 });
 
 export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
+  isActive = true,
   me,
   myTasks,
   branches,
@@ -79,6 +86,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   const [branchLocFilter, setBranchLocFilter] = useState<string>(selectedLocation);
   const [periodFilter, setPeriodFilter] = useState<WorkloadPeriod>('all');
   const [waBusyTaskId, setWaBusyTaskId] = useState<string | null>(null);
+  const { isFullscreen, toggleFullscreen } = useFullscreenMode();
 
   useEffect(() => {
     setBranchLocFilter(selectedLocation);
@@ -306,51 +314,68 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                 <span>{shiftBadgeText}</span>
               </div>
 
-              {(onToggleTheme || onOpenNotifications) && (
-                <div className="dhero-top-acts">
-                  {onToggleTheme && (
-                    <button
-                      type="button"
-                      className={`dhero-theme-btn${theme === 'dark' ? ' is-dark' : ''}`}
-                      aria-label={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
-                      title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
-                      onClick={onToggleTheme}
-                    >
-                      {theme === 'dark' ? (
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <circle cx="12" cy="12" r="4" />
-                          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-                        </svg>
-                      ) : (
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
-                        </svg>
-                      )}
-                    </button>
+              <div className="dhero-top-acts">
+                <button
+                  type="button"
+                  className={`pcov-fs-btn dhero-fs-btn${isFullscreen ? ' is-fs' : ''}`}
+                  aria-pressed={isFullscreen}
+                  aria-label={isFullscreen ? 'Exit full screen' : 'Full screen mode'}
+                  title={isFullscreen ? 'Exit full screen' : 'Full screen mode'}
+                  onClick={() => void toggleFullscreen()}
+                >
+                  {isFullscreen ? (
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                    </svg>
                   )}
-                  {onOpenNotifications && (
-                    <button
-                      type="button"
-                      className={`dhero-notif-btn${unreadNotifsCount > 0 ? ' unread' : ''}`}
-                      aria-label={
-                        unreadNotifsCount > 0
-                          ? `Notifications, ${unreadNotifsCount} unread`
-                          : 'Notifications'
-                      }
-                      onClick={onOpenNotifications}
-                    >
+                  <span>{isFullscreen ? 'Normal' : 'Full Screen'}</span>
+                </button>
+                {onToggleTheme && (
+                  <button
+                    type="button"
+                    className={`dhero-theme-btn${theme === 'dark' ? ' is-dark' : ''}`}
+                    aria-label={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
+                    title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
+                    onClick={onToggleTheme}
+                  >
+                    {theme === 'dark' ? (
                       <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-                        <path d="M13.73 21a2 2 0 01-3.46 0" />
+                        <circle cx="12" cy="12" r="4" />
+                        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
                       </svg>
-                      <span>Notifications</span>
-                      {unreadNotifsCount > 0 && (
-                        <span className="dhero-notif-count">{countLabel}</span>
-                      )}
-                    </button>
-                  )}
-                </div>
-              )}
+                    ) : (
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
+                      </svg>
+                    )}
+                  </button>
+                )}
+                {onOpenNotifications && (
+                  <button
+                    type="button"
+                    className={`dhero-notif-btn${unreadNotifsCount > 0 ? ' unread' : ''}`}
+                    aria-label={
+                      unreadNotifsCount > 0
+                        ? `Notifications, ${unreadNotifsCount} unread`
+                        : 'Notifications'
+                    }
+                    onClick={onOpenNotifications}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+                      <path d="M13.73 21a2 2 0 01-3.46 0" />
+                    </svg>
+                    <span>Notifications</span>
+                    {unreadNotifsCount > 0 && (
+                      <span className="dhero-notif-count">{countLabel}</span>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
             <h2 id="dht">
               {greeting}, {firstName}
@@ -363,7 +388,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               </svg>
               <span>{dateLabel}</span>
               <span aria-hidden="true">·</span>
-              <DashboardClock />
+              <DashboardClock isActive={isActive} />
             </div>
           </div>
         </div>
@@ -508,7 +533,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               </span>
             </div>
             <div className="dash-wl-sync">
-              Synced · <DashboardClock />
+              Synced · <DashboardClock isActive={isActive} />
             </div>
           </div>
         </div>

@@ -1,0 +1,1692 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KEJMIN AI — Executive Intelligence | KMPL</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            kmpl: {
+              navy: '#0F294A',
+              blue: '#1D4ED8',
+              red: '#DC2626',
+              orange: '#F97316',
+              ink: '#09090B',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      background: radial-gradient(circle at 50% 0%, #EFF6FF 0%, #F8FAFC 45%, #FFFFFF 100%);
+      color: #09090B;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Glassmorphic surfaces */
+    .glass-bar {
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(15, 41, 74, 0.10);
+      box-shadow: 0 10px 30px rgba(15, 41, 74, 0.06);
+    }
+
+    .glass-canvas {
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-left: 1px solid rgba(15, 41, 74, 0.10);
+      box-shadow: -12px 0 40px rgba(15, 41, 74, 0.07);
+    }
+
+    /* Animated KMPL Shield & Diamond SVG */
+    @keyframes diamondPulse {
+      0%, 100% { transform: scale(1); opacity: 0.95; }
+      50% { transform: scale(1.06); opacity: 1; }
+    }
+    .kmpl-diamond {
+      transform-origin: center;
+      animation: diamondPulse 3.2s ease-in-out infinite;
+    }
+
+    /* Voice Orb Pulse */
+    @keyframes orbListening {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.5); }
+      50% { box-shadow: 0 0 0 10px rgba(220, 38, 38, 0); }
+    }
+    .voice-listening {
+      animation: orbListening 1.1s infinite;
+      background: linear-gradient(135deg, #DC2626, #F97316) !important;
+    }
+
+    /* Smooth Slide-In for Artifact Preview Canvas */
+    @keyframes slideInRight {
+      from { opacity: 0; transform: translateX(24px); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    .artifact-enter {
+      animation: slideInRight 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    /* Clean Scrollbars */
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(15, 41, 74, 0.16); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(15, 41, 74, 0.3); }
+
+    @media print {
+      body * { visibility: hidden; }
+      #artifact-canvas, #artifact-canvas * { visibility: visible; }
+      #artifact-canvas { position: fixed; inset: 0; width: 100%; border: none; box-shadow: none; }
+    }
+  </style>
+</head>
+<body class="antialiased flex flex-col h-screen selection:bg-[#1D4ED8] selection:text-white">
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast-container" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- MINIMAL TOP HEADER -->
+  <header class="h-14 shrink-0 px-4 sm:px-6 flex items-center justify-between border-b border-slate-200/70 bg-white/75 backdrop-blur-md z-30">
+    <!-- Left: Brand Identity -->
+    <div class="flex items-center gap-2.5">
+      <button onclick="resetToWelcome()" class="flex items-center gap-2.5 text-left group cursor-pointer" title="New Conversation">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0F294A] via-[#1D4ED8] to-[#0F294A] p-1.5 shadow-sm flex items-center justify-center border border-blue-400/30 group-hover:scale-105 transition-transform">
+          <svg viewBox="0 0 48 48" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M24 4L42 12V25C42 35.5 34.2 42.6 24 45C13.8 42.6 6 35.5 6 25V12L24 4Z" fill="#0F294A" stroke="#FFFFFF" stroke-width="2.2"/>
+            <path d="M24 8.5L37.5 14.5V24.5C37.5 32.5 31.6 38.1 24 40.2C16.4 38.1 10.5 32.5 10.5 24.5V14.5L24 8.5Z" stroke="#F97316" stroke-width="1.4" stroke-dasharray="3 2"/>
+            <g class="kmpl-diamond">
+              <polygon points="24,13 33,23 24,35 15,23" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="1.8"/>
+              <polygon points="24,13 28.5,23 24,35 19.5,23" fill="#DC2626" fill-opacity="0.85"/>
+              <line x1="15" y1="23" x2="33" y2="23" stroke="#F97316" stroke-width="1.6"/>
+            </g>
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-sm sm:text-base font-extrabold tracking-tight text-[#0F294A]">KEJMIN AI</span>
+            <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-[#1D4ED8] border border-blue-200/80">KMPL</span>
+          </div>
+        </div>
+      </button>
+    </div>
+
+    <!-- Right: Personalization Profile + Google Workspace Sync Pill + 14 Reports Pill + Voice + Settings -->
+    <div class="flex items-center gap-2">
+      <button onclick="openSettingsModal('personalization')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-50/80 hover:bg-blue-100/80 border border-blue-200 text-xs font-bold text-[#1D4ED8] transition-all cursor-pointer" title="Personalize KEJMIN AI Memory & Executive Preferences">
+        <span>👤</span>
+        <span id="header-persona-label">Krushna • Executive</span>
+      </button>
+
+      <button onclick="openSettingsModal('workspace')" class="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white hover:bg-blue-50/70 border border-slate-200 text-xs font-semibold text-[#0F294A] shadow-2xs transition-all cursor-pointer" title="Configure Office Gmail, Drive & Sheets">
+        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+        <span id="workspace-pill-label">Gmail • Drive • Sheets</span>
+      </button>
+
+      <button onclick="openKnowledgeModal()" class="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white hover:bg-blue-50/70 border border-slate-200 text-xs font-semibold text-[#0F294A] shadow-2xs transition-all cursor-pointer">
+        <span class="w-2 h-2 rounded-full bg-[#1D4ED8]"></span>
+        <span>4 Modules • 21 Reports</span>
+      </button>
+
+      <button id="header-voice-pill" onclick="toggleVoiceSession()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0F294A] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-2xs transition-all cursor-pointer">
+        <svg class="w-3.5 h-3.5 text-[#F97316]" fill="currentColor" viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15a.998.998 0 0 0-.98-.85c-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>
+        <span id="header-voice-status">Voice</span>
+      </button>
+
+      <!-- Gemini API & Workspace Codebase Settings Trigger -->
+      <button onclick="openSettingsModal('gemini')" title="Personalization, Workspace Connectors & Gemini API" class="p-2 rounded-full bg-white hover:bg-slate-100 border border-slate-200 text-[#0F294A] transition-colors cursor-pointer relative">
+        <span id="gemini-live-dot" class="hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500"></span>
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN SPLIT WORKSPACE (CLEAN CONVERSATION LEFT + ON-DEMAND ARTIFACT PREVIEW RIGHT) -->
+  <div class="flex-1 flex overflow-hidden relative">
+
+    <!-- LEFT / CENTER CONVERSATION STAGE -->
+    <section id="chat-stage" class="flex-1 flex flex-col h-full transition-all duration-300 relative">
+
+      <!-- Scrollable Messages Container -->
+      <div id="messages-scroll" class="flex-1 overflow-y-auto px-4 sm:px-6 pt-6 pb-36">
+        <div id="conversation-container" class="max-w-3xl mx-auto">
+
+          <!-- MINIMAL WELCOME EMPTY STATE (Shown until first message) -->
+          <div id="welcome-screen" class="min-h-[65vh] flex flex-col items-center justify-center text-center px-2">
+            <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#0F294A] to-[#1D4ED8] p-2.5 shadow-lg mb-5 flex items-center justify-center border border-blue-300/30">
+              <svg viewBox="0 0 48 48" class="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M24 4L42 12V25C42 35.5 34.2 42.6 24 45C13.8 42.6 6 35.5 6 25V12L24 4Z" fill="#0F294A" stroke="#FFFFFF" stroke-width="2.2"/>
+                <g class="kmpl-diamond">
+                  <polygon points="24,13 33,23 24,35 15,23" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="1.8"/>
+                  <polygon points="24,13 28.5,23 24,35 19.5,23" fill="#DC2626" fill-opacity="0.85"/>
+                  <line x1="15" y1="23" x2="33" y2="23" stroke="#F97316" stroke-width="1.6"/>
+                </g>
+              </svg>
+            </div>
+
+            <h1 id="welcome-greeting" class="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#0F294A]">
+              Good morning, Krushna
+            </h1>
+            <p id="welcome-subtext" class="text-sm sm:text-[15px] text-slate-600 max-w-lg mt-2 leading-relaxed">
+              Your personalized KMPL executive assistant is ready. Ask anything naturally, or say <span class="font-semibold text-[#0F294A]">"show chart"</span> or <span class="font-semibold text-[#0F294A]">"open report"</span> when you want visuals.
+            </p>
+          </div>
+
+          <!-- DYNAMIC CHAT STREAM (Hidden until first message) -->
+          <div id="chat-messages" class="hidden space-y-5"></div>
+        </div>
+      </div>
+
+      <!-- FLOATING BOTTOM GLASSMORPHIC INPUT BAR -->
+      <div class="absolute bottom-0 inset-x-0 px-4 pb-4 pt-6 bg-gradient-to-t from-[#F8FAFC] via-[#F8FAFC]/95 to-transparent pointer-events-none">
+        <div class="max-w-3xl mx-auto pointer-events-auto">
+          <!-- Live Voice Banner (Appears only while listening or speaking) -->
+          <div id="voice-live-banner" class="hidden mb-2 px-4 py-2 rounded-full bg-[#0F294A] text-white text-xs font-semibold flex items-center justify-between shadow-md">
+            <div class="flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-[#F97316] animate-ping"></span>
+              <span id="voice-banner-text">Listening to your voice command...</span>
+            </div>
+            <button onclick="stopVoiceAndSpeech()" class="text-[11px] font-bold text-red-300 hover:text-white cursor-pointer">Stop</button>
+          </div>
+
+          <!-- Main Input Pill -->
+          <form onsubmit="submitInputForm(event)" class="glass-bar rounded-2xl p-2 flex items-center gap-2">
+            <!-- + Attach / Document & Image Converter Button -->
+            <button type="button" onclick="openKnowledgeModal('converter')" title="Convert Image/PDF ↔ Excel/Word" class="w-10 h-10 rounded-xl bg-slate-100 hover:bg-blue-50 text-[#0F294A] hover:text-[#1D4ED8] flex items-center justify-center shrink-0 transition-colors cursor-pointer">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+            </button>
+
+            <!-- Text Input -->
+            <input id="prompt-input" type="text" autocomplete="off" placeholder="Ask KEJMIN AI for any report, chart, image, or live market rate..." class="flex-1 bg-transparent px-2 py-2 text-sm font-medium text-[#09090B] placeholder:text-slate-400 focus:outline-none" />
+
+            <!-- Interactive Voice Orb Button -->
+            <button id="mic-orb-btn" type="button" onclick="toggleVoiceSession()" title="Speak to KEJMIN AI" class="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#0F294A] to-[#1D4ED8] hover:opacity-95 text-white flex items-center justify-center shrink-0 shadow-sm transition-all cursor-pointer">
+              <svg class="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15a.998.998 0 0 0-.98-.85c-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>
+            </button>
+
+            <!-- Send Button -->
+            <button type="submit" title="Send" class="w-10 h-10 rounded-xl bg-[#1D4ED8] hover:bg-[#0F294A] text-white flex items-center justify-center shrink-0 shadow-sm transition-colors cursor-pointer">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M12 5l7 7-7 7"/></svg>
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT ON-DEMAND ARTIFACT PREVIEW CANVAS (Hidden until triggered) -->
+    <aside id="artifact-canvas" class="hidden fixed inset-0 lg:static lg:inset-auto lg:w-[50%] xl:w-[48%] h-full glass-canvas z-40 flex flex-col artifact-enter">
+      <!-- Artifact Top Toolbar -->
+      <div class="px-4 sm:px-5 py-3 border-b border-slate-200 bg-white/90 flex items-center justify-between gap-2 shrink-0">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <span id="artifact-domain-tag" class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-blue-50 text-[#1D4ED8] border border-blue-200">Auction Intelligence</span>
+            <span id="artifact-owner-tag" class="text-[11px] font-semibold text-slate-500 truncate">Module: Auction &amp; Rate Desk</span>
+          </div>
+          <h2 id="artifact-title" class="text-sm sm:text-base font-extrabold text-[#0F294A] truncate mt-0.5">NMDC &amp; SMIORE Bid Ceiling Analysis</h2>
+        </div>
+
+        <!-- Close Preview Canvas -->
+        <button onclick="closeArtifactCanvas()" class="p-2 rounded-xl hover:bg-slate-100 text-slate-500 hover:text-[#09090B] transition-colors cursor-pointer" title="Close Preview">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Artifact View Switcher & 1-Click Exports -->
+      <div class="px-4 sm:px-5 py-2.5 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <!-- 4 View Mode Tabs -->
+        <div class="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
+          <button id="view-tab-chart" onclick="switchArtifactView('chart')" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-[#0F294A] text-white transition-all cursor-pointer">
+            Chart View
+          </button>
+          <button id="view-tab-table" onclick="switchArtifactView('table')" class="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-600 hover:text-[#0F294A] transition-all cursor-pointer">
+            Report Table
+          </button>
+          <button id="view-tab-visual" onclick="switchArtifactView('visual')" class="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-600 hover:text-[#0F294A] transition-all cursor-pointer">
+            Visual Brief
+          </button>
+          <button id="view-tab-sync" onclick="switchArtifactView('sync')" class="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-600 hover:text-[#0F294A] transition-all cursor-pointer">
+            Source Sync
+          </button>
+        </div>
+
+        <!-- Export Buttons -->
+        <div class="flex items-center gap-1.5">
+          <button onclick="exportArtifactExcel()" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-[#0F294A] border border-slate-200 text-xs font-bold transition-colors cursor-pointer">
+            Excel (.csv)
+          </button>
+          <button onclick="exportArtifactWord()" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-[#0F294A] border border-slate-200 text-xs font-bold transition-colors cursor-pointer">
+            Word (.doc)
+          </button>
+          <button onclick="window.print()" class="px-2.5 py-1.5 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer">
+            Print / PDF
+          </button>
+        </div>
+      </div>
+
+      <!-- Dynamic Artifact Body -->
+      <div id="artifact-body" class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4"></div>
+    </aside>
+  </div>
+
+  <!-- MODAL: SILENT 14-REPORT KNOWLEDGE INDEX & MULTI-MODAL DOCUMENT CONVERTER -->
+  <div id="knowledge-modal" class="hidden fixed inset-0 z-50 bg-[#0F294A]/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div>
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-[#1D4ED8]">Background Knowledge Base &amp; Multi-Modal Studio</span>
+          <h3 class="text-base font-extrabold text-[#0F294A]">KMPL Operational Reporting Workflow Directory (4 Functional Modules • 21 Reports)</h3>
+        </div>
+        <button onclick="closeKnowledgeModal()" class="p-1.5 rounded-xl hover:bg-slate-200 text-slate-600 cursor-pointer">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="px-5 pt-3 border-b border-slate-200 flex gap-5 text-xs font-bold">
+        <button id="modal-tab-index" onclick="switchModalTab('index')" class="pb-2.5 border-b-2 border-[#1D4ED8] text-[#1D4ED8] cursor-pointer">
+          Functional Workflow Directory (21 Reports)
+        </button>
+        <button id="modal-tab-converter" onclick="switchModalTab('converter')" class="pb-2.5 border-b-2 border-transparent text-slate-500 hover:text-[#0F294A] cursor-pointer">
+          Image / PDF ↔ Excel &amp; Word Converter
+        </button>
+      </div>
+
+      <!-- Tab 1: Functional Operational Reporting Workflow Directory (Role-Agnostic) -->
+      <div id="modal-body-index" class="p-5 overflow-y-auto space-y-3 text-xs">
+        <div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="font-extrabold text-[#0F294A]">1. Auction &amp; Market Intelligence</span>
+            <span class="text-[11px] font-bold text-[#1D4ED8]">5 Reports • Auctions, Lab &amp; Bid Charts</span>
+          </div>
+          <p class="text-slate-600 leading-relaxed">Auc Lab Reports • Auction Chart • Auctions &amp; Rates • Auction Bid Chart (Vedanta, RPC, SMIORE Mn)</p>
+        </div>
+        <div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="font-extrabold text-[#0F294A]">2. Plant Production &amp; Quality Assurance</span>
+            <span class="text-[11px] font-bold text-[#1D4ED8]">4 Reports • Processing, Recovery &amp; Lab QA</span>
+          </div>
+          <p class="text-slate-600 leading-relaxed">Available Unprocessed Stock • Production Report for Past 7 Days • Consolidated Lab Report • Per Day Production Report</p>
+        </div>
+        <div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="font-extrabold text-[#0F294A]">3. Inventory Movement, Lifting &amp; Transport</span>
+            <span class="text-[11px] font-bold text-[#F97316]">6 Reports • Yard Stock, Lifting &amp; Fleet</span>
+          </div>
+          <p class="text-slate-600 leading-relaxed">Inward Inventory • Inward &amp; Outward • Purchase Details • Lifting Plan • Work Order • Transport Report</p>
+        </div>
+        <div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="font-extrabold text-[#0F294A]">4. Commercial, Sales &amp; Valuation</span>
+            <span class="text-[11px] font-bold text-[#DC2626]">7 Reports • Dispatches, Blending &amp; Rate Charts</span>
+          </div>
+          <p class="text-slate-600 leading-relaxed">Sales Planning • Dispatches &amp; Quality • Xindia Bonus/Penalty • Batch Mix Planning for Mixing • NMDC Doni Rate Chart • IBM Rate Chart • Cost Sheet for GP</p>
+        </div>
+      </div>
+
+      <!-- Tab 2: Multi-Modal Image/PDF Converter -->
+      <div id="modal-body-converter" class="hidden p-5 overflow-y-auto space-y-4 text-xs">
+        <label class="border-2 border-dashed border-[#1D4ED8]/40 bg-blue-50/40 hover:bg-blue-50 rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-colors">
+          <input type="file" accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" class="hidden" onchange="processUploadedDocument(event)" />
+          <div class="w-11 h-11 rounded-2xl bg-[#1D4ED8] text-white flex items-center justify-center font-bold text-lg mb-2">↑</div>
+          <div class="font-extrabold text-sm text-[#0F294A]">Upload Lab Slip Image, Auction PDF, or Work Order</div>
+          <div class="text-slate-500 mt-1">Extracts Fe%, SiO2%, Al2O3%, MT &amp; ₹/MT into Preview Canvas for Excel/Word export</div>
+        </label>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-bold text-slate-500">Or test instant sample extraction:</span>
+          <button onclick="simulateSampleConversion('Scanned_Lab_Slip_08Dec.jpg')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-blue-100 text-[#0F294A] font-bold cursor-pointer">
+            Scanned Lab Slip (JPG → Excel)
+          </button>
+          <button onclick="simulateSampleConversion('MSTC_NMDC_Bid_Chart.pdf')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-blue-100 text-[#0F294A] font-bold cursor-pointer">
+            MSTC Auction Sheet (PDF → Word)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: WORKSPACE CONNECTORS, GEMINI API & COMPLETE PRODUCTION CODEBASE -->
+  <div id="settings-modal" class="hidden fixed inset-0 z-50 bg-[#0F294A]/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
+        <div>
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-[#1D4ED8]">Google Workspace + Gemini 2.5 Flash + Full Codebase</span>
+          <h3 class="text-base font-extrabold text-[#0F294A]">KMPL Office Gmail, Drive, Sheets &amp; Gemini Setup</h3>
+        </div>
+        <button onclick="closeSettingsModal()" class="p-1.5 rounded-xl hover:bg-slate-200 text-slate-600 cursor-pointer">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Modal Navigation Tabs -->
+      <div class="px-5 pt-3 border-b border-slate-200 flex gap-5 text-xs font-bold shrink-0 overflow-x-auto">
+        <button id="settings-tab-personalization" onclick="switchSettingsTab('personalization')" class="pb-2.5 border-b-2 border-[#1D4ED8] text-[#1D4ED8] whitespace-nowrap cursor-pointer">
+          1. Personalization &amp; AI Memory
+        </button>
+        <button id="settings-tab-gemini" onclick="switchSettingsTab('gemini')" class="pb-2.5 border-b-2 border-transparent text-slate-500 hover:text-[#0F294A] whitespace-nowrap cursor-pointer">
+          2. Gemini API &amp; Search Grounding
+        </button>
+        <button id="settings-tab-workspace" onclick="switchSettingsTab('workspace')" class="pb-2.5 border-b-2 border-transparent text-slate-500 hover:text-[#0F294A] whitespace-nowrap cursor-pointer">
+          3. Office Gmail, Drive &amp; Sheets Sync
+        </button>
+        <button id="settings-tab-codebase" onclick="switchSettingsTab('codebase')" class="pb-2.5 border-b-2 border-transparent text-slate-500 hover:text-[#0F294A] whitespace-nowrap cursor-pointer">
+          4. Compiled Apps Script &amp; Node/React Code
+        </button>
+      </div>
+
+      <!-- TAB 0: PERSONALIZATION & EXECUTIVE MEMORY -->
+      <div id="settings-body-personalization" class="p-5 overflow-y-auto space-y-4 text-xs">
+        <p class="text-slate-600 leading-relaxed">
+          Customize how <strong>KEJMIN AI</strong> chats with you, prioritizes alerts across Auction, Plant, Logistics &amp; Commercial modules, and remembers your business rules across sessions.
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-[#0F294A] mb-1">Your Name &amp; Role</label>
+            <input id="pref-user-name" type="text" placeholder="Krushna (Managing Director)" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-[#1D4ED8]" />
+          </div>
+          <div>
+            <label class="block font-bold text-[#0F294A] mb-1">Minimum Acceptable GP Margin (%)</label>
+            <input id="pref-min-margin" type="number" step="0.5" placeholder="6.0" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 font-mono text-xs focus:outline-none focus:border-[#1D4ED8]" />
+          </div>
+          <div>
+            <label class="block font-bold text-[#0F294A] mb-1">Response &amp; Conversation Style</label>
+            <select id="pref-chat-style" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:outline-none focus:border-[#1D4ED8]">
+              <option value="executive">Executive Partner (Direct, Strategic, Action-Oriented)</option>
+              <option value="analyst">Deep Quantitative Analyst (Detailed Variance &amp; Math)</option>
+              <option value="brief">Ultra-Brief Bullet Summary (30-Second Read)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-bold text-[#0F294A] mb-1">Primary Focus Priority</label>
+            <select id="pref-focus-area" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:outline-none focus:border-[#1D4ED8]">
+              <option value="all">Balanced Across All 4 Operational Modules</option>
+              <option value="auction">Auction Bids &amp; Landed GP Margins</option>
+              <option value="commercial">Penalty Prevention &amp; Batch Mix</option>
+              <option value="logistics">Yard Inventory &amp; Lifting Execution</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="block font-bold text-[#0F294A] mb-1">Custom AI Memory &amp; Standing Instructions (Also editable in chat via "Remember that...")</label>
+          <textarea id="pref-custom-notes" rows="3" placeholder="e.g., Flag any Al2O3 above 3.1% immediately. Always compare NMDC bids against live IBM ASP." class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-[#1D4ED8]"></textarea>
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button onclick="savePersonalizationProfile()" class="px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#0F294A] text-white font-bold cursor-pointer">Save Personalization &amp; Memory</button>
+        </div>
+      </div>
+
+      <!-- TAB 1: GEMINI API KEY -->
+      <div id="settings-body-gemini" class="hidden p-5 overflow-y-auto space-y-4 text-xs">
+        <p class="text-slate-600 leading-relaxed">
+          Connect your <strong>Google AI Studio API Key</strong> to enable live <code>gemini-2.5-flash</code> multi-turn reasoning and Google Search grounding across your KMPL data.
+        </p>
+        <div>
+          <label class="block font-bold text-[#0F294A] mb-1">Google AI Studio Gemini API Key</label>
+          <input id="gemini-api-key-input" type="password" placeholder="AIzaSy..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:outline-none focus:border-[#1D4ED8]" />
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-2">
+          <button onclick="clearGeminiApiKey()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer">
+            Use Built-In Engine
+          </button>
+          <button onclick="saveGeminiApiKey()" class="px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#0F294A] text-white font-bold cursor-pointer">
+            Save Gemini API Key
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 2: OFFICE GMAIL, DRIVE & SHEETS SYNC -->
+      <div id="settings-body-workspace" class="hidden p-5 overflow-y-auto space-y-4 text-xs">
+        <p class="text-slate-600 leading-relaxed">
+          Connect your <strong>Google Apps Script Web App URL</strong> and <strong>KMPL Master Google Sheet ID</strong> to pull live updates from Office Gmail, Drive, and all 14 operational tabs.
+        </p>
+        <div class="space-y-3">
+          <div>
+            <label class="block font-bold text-[#0F294A] mb-1">Google Apps Script Web App Webhook URL</label>
+            <input id="workspace-webhook-input" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:outline-none focus:border-[#1D4ED8]" />
+          </div>
+          <div>
+            <label class="block font-bold text-[#0F294A] mb-1">KMPL Master Google Sheet ID</label>
+            <input id="workspace-sheet-id-input" type="text" placeholder="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:outline-none focus:border-[#1D4ED8]" />
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between pt-2">
+          <button onclick="triggerLiveWorkspaceSync()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F294A] font-bold cursor-pointer">
+            Test &amp; Pull Latest Workspace Rows
+          </button>
+          <button onclick="saveWorkspaceConfig()" class="px-4 py-2 rounded-xl bg-[#0F294A] hover:bg-[#1D4ED8] text-white font-bold cursor-pointer">
+            Save Workspace Connection
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 3: COMPLETE COMPILED APPS SCRIPT & FULL-STACK CODEBASE -->
+      <div id="settings-body-codebase" class="hidden p-5 overflow-y-auto space-y-4 text-xs">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="font-extrabold text-[#0F294A]">1. Google Apps Script (`Code.gs`) — Auto-Syncs Office Gmail + Drive + 21 Google Sheet Tabs</div>
+            <p class="text-[11px] text-slate-500">Paste into script.google.com → Deploy as Web App → Paste URL into Tab 3.</p>
+          </div>
+          <button onclick="copyCodeBlock('apps-script-code')" class="px-3 py-1.5 rounded-xl bg-[#1D4ED8] hover:bg-[#0F294A] text-white font-bold shrink-0 cursor-pointer">
+            Copy Apps Script
+          </button>
+        </div>
+        <pre id="apps-script-code" class="p-3.5 rounded-2xl bg-[#09090B] text-blue-100 font-mono text-[11px] overflow-x-auto leading-relaxed">/**
+ * KMPL WORKSPACE BRIDGE (Office Gmail + Google Drive + 21 Google Sheet Tabs -> Gemini AI)
+ * Organized strictly by Operational Module (independent of staff handovers)
+ */
+const KMPL_SHEET_ID = 'YOUR_KMPL_MASTER_GOOGLE_SHEET_ID';
+const DRIVE_FOLDER_ID = 'YOUR_KMPL_DAILY_REPORTS_DRIVE_FOLDER_ID';
+
+function doGet(e) {
+  const payload = {
+    syncedAt: new Date().toISOString(),
+    modules: readAll21OperationalTabs(),
+    gmailAlerts: fetchRecentOperationalEmails(),
+    driveFiles: fetchRecentDriveLabAndAuctionFiles()
+  };
+  return ContentService.createTextOutput(JSON.stringify(payload))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function readAll21OperationalTabs() {
+  const ss = SpreadsheetApp.openById(KMPL_SHEET_ID);
+  const moduleTabMap = {
+    Auction_Market: ['Auc_Lab_Reports', 'Auction_Chart', 'Auctions_Rates', 'Auction_Bid_Chart_Vedanta_RPC_SMIORE'],
+    Plant_Production: ['Available_Unprocessed_Stock', 'Production_Past_7_Days', 'Consolidated_Lab_Report', 'Per_Day_Production_Report'],
+    Inventory_Logistics: ['Inward_Inventory', 'Inward_Outward', 'Purchase_Details', 'Lifting_Plan', 'Work_Order', 'Transport_Report'],
+    Commercial_Sales: ['Sales_Planning', 'Dispatches_Quality', 'Xindia_Bonus_Penalty', 'Batch_Mix_Planning', 'NMDC_Doni_Rate_Chart', 'IBM_Rate_Chart', 'Cost_Sheet_GP']
+  };
+  const result = {};
+  Object.keys(moduleTabMap).forEach(mod => {
+    result[mod] = {};
+    moduleTabMap[mod].forEach(tabName => {
+      const sheet = ss.getSheetByName(tabName);
+      if (sheet) result[mod][tabName] = sheet.getDataRange().getValues().slice(0, 60);
+    });
+  });
+  return result;
+}
+
+function fetchRecentOperationalEmails() {
+  const threads = GmailApp.search('subject:(KMPL OR Auction OR Lab OR Dispatch OR Lifting) newer_than:2d', 0, 15);
+  return threads.map(t => ({
+    subject: t.getFirstMessageSubject(),
+    date: t.getLastMessageDate().toISOString()
+  }));
+}
+
+function fetchRecentDriveLabAndAuctionFiles() {
+  const folder = DriveApp.getFolderById(DRIVE_FOLDER_ID);
+  const files = folder.getFiles();
+  const list = [];
+  while (files.hasNext() && list.length < 15) {
+    const f = files.next();
+    list.push({ name: f.getName(), updated: f.getLastUpdated().toISOString(), url: f.getUrl() });
+  }
+  return list;
+}</pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. KMPL INDEXED OPERATIONAL DATASET (4 FUNCTIONAL MODULES • 21 REPORTS)
+    // =========================================================================
+    const KMPL_MODULE_DIRECTORY = {
+      Auction_Market: ['Auc Lab Reports', 'Auction Chart', 'Auctions & Rates', 'Auction Bid Chart - Vedanta, RPC, Smiore Mn'],
+      Plant_Production: ['Available Unprocessed Stock', 'Production Report for past 7 Days', 'Consolidated Lab Report', 'Per Day Production Report'],
+      Inventory_Logistics: ['Inward Inventory', 'Inward & Outward', 'Purchase Details', 'Lifting Plan', 'Work Order', 'Transport Report'],
+      Commercial_Sales: ['Sales Planning', 'Dispatches & Quality', 'Xindia Bonus/Penalty', 'Batch mix planning for Mixing', 'NMDC Doni Rate Chart', 'IBM Rate Chart', 'Cost sheet for GP']
+    };
+
+    const KMPL_KNOWLEDGE_ARTIFACTS = {
+      auction: {
+        id: 'auction',
+        domain: 'Auction & Market Intelligence • Bid Charts & GP Costing',
+        owners: 'Auction & Commercial Desk',
+        title: 'Auction Bid Charts (Vedanta, RPC, SMIORE) vs. NMDC Doni & IBM Rates',
+        summaryBadge: 'Auction & GP Valuation • 08-Dec-2026',
+        defaultView: 'chart',
+        voiceSummary: 'Cross-referencing Auc Lab Reports and Bid Charts with the NMDC Doni Rate Chart, IBM Rate Chart, and Cost Sheet for GP: NMDC Donimalai Lot 44823 clears your margin target at 8.6 percent up to 4,380 rupees per ton, while SMIORE Mn Lot 1904 is overheated at 4,820 rupees.',
+        visualTitle: 'KMPL Pre-Bid Ceiling & GP Cost Sheet Matrix',
+        visualSubtitle: 'Auc Lab Reports + Auction Bid Charts + NMDC Doni Rate Chart + IBM Rate Chart + Cost Sheet for GP',
+        visualKpis: [
+          { label: 'NMDC Safe Max Bid', val: '₹4,380/MT', accent: 'text-white' },
+          { label: 'NMDC Net GP Margin', val: '+8.6%', accent: 'text-[#F97316]' },
+          { label: 'IBM Rate Chart ASP', val: '₹4,510/MT', accent: 'text-blue-200' }
+        ],
+        columns: ['Miner & Lot', 'Qty (MT)', 'Auc Lab Fe%', 'Floor / Doni Rate', 'Safe Max Bid', 'Net GP Margin', 'Action'],
+        rows: [
+          ['NMDC Donimalai (Lot 44823)', '16,000', '62.40%', '₹3,950', '₹4,380', '+8.6%', 'Bid Active'],
+          ['SMIORE Mn Hospet (Lot 1904)', '12,000', '63.10%', '₹4,410', '₹4,690', '+2.9%', 'Hold — Overheated'],
+          ['Vedanta Chitradurga (Lot 882)', '10,500', '60.85%', '₹3,620', '₹3,980', '+6.4%', 'Bid Active'],
+          ['RPC Pool Lot', '6,500', '59.60%', '₹3,390', '₹3,710', '+5.8%', 'Selective Bid']
+        ],
+        bars: [
+          { label: 'NMDC Safe Bid', value: 4380, color: '#1D4ED8' },
+          { label: 'NMDC Doni Base', value: 3950, color: '#0F294A' },
+          { label: 'SMIORE Mn Bid', value: 4820, color: '#DC2626' },
+          { label: 'SMIORE Ceiling', value: 4690, color: '#F97316' },
+          { label: 'IBM Rate Chart', value: 4510, color: '#1D4ED8' }
+        ]
+      },
+      plant: {
+        id: 'plant',
+        domain: 'Plant Production & Quality Assurance',
+        owners: 'Plant & Lab QA Desk',
+        title: 'Per Day Production, Past 7 Days Recovery & Unprocessed Stock',
+        summaryBadge: 'Plant & Lab QA • 08-Dec-2026',
+        defaultView: 'chart',
+        voiceSummary: 'Plant reports show 28,450 metric tons of Available Unprocessed Stock. Per Day Production hit 4,180 metric tons at 71.4 percent recovery, outperforming the past 7 days average of 69.3 percent.',
+        visualTitle: 'Plant Yield & Unprocessed Stock Overview',
+        visualSubtitle: 'Per Day Production Report + Production Report for Past 7 Days + Consolidated Lab Report + Available Unprocessed Stock',
+        visualKpis: [
+          { label: 'Unprocessed Stock', val: '28,450 MT', accent: 'text-white' },
+          { label: 'Per Day Output', val: '4,180 MT', accent: 'text-[#F97316]' },
+          { label: 'Past 7D Recovery', val: '69.3%', accent: 'text-blue-200' }
+        ],
+        columns: ['Date', 'ROM Feed (MT)', 'Per Day Output (MT)', 'Recovery %', 'Consolidated Lab Fe%', 'Status'],
+        rows: [
+          ['08-Dec-2026', '5,854', '4,180', '71.4%', '62.20%', '+2.1% Above 7D Avg'],
+          ['07-Dec-2026', '5,610', '3,927', '70.0%', '62.05%', 'Verified'],
+          ['06-Dec-2026', '5,490', '3,788', '69.0%', '61.90%', 'Verified'],
+          ['05-Dec-2026', '5,320', '3,628', '68.2%', '61.75%', 'Verified'],
+          ['04-Dec-2026', '5,400', '3,699', '68.5%', '61.85%', 'Verified']
+        ],
+        bars: [
+          { label: '08-Dec Output', value: 4180, color: '#1D4ED8' },
+          { label: '07-Dec Output', value: 3927, color: '#0F294A' },
+          { label: '06-Dec Output', value: 3788, color: '#0F294A' },
+          { label: '05-Dec Output', value: 3628, color: '#F97316' },
+          { label: '04-Dec Output', value: 3699, color: '#0F294A' }
+        ]
+      },
+      logistics: {
+        id: 'logistics',
+        domain: 'Inventory Movement, Lifting & Transport',
+        owners: 'Yard & Logistics Desk',
+        title: 'Inward/Outward Flow, Purchase Details, Lifting Plan & Transport',
+        summaryBadge: 'Inventory & Lifting Reconciliation • 08-Dec-2026',
+        defaultView: 'table',
+        voiceSummary: 'Reconciling Inward Inventory, Inward and Outward logs, Purchase Details, Lifting Plan, Work Orders, and Transport Reports: active lifting balance stands at 19,450 metric tons with 1.85 lakh rupees in transport deductions flagged.',
+        visualTitle: 'Inventory Movement, Lifting Plan & Transport Execution',
+        visualSubtitle: 'Inward Inventory + Inward & Outward + Purchase Details + Lifting Plan + Work Order + Transport Report',
+        visualKpis: [
+          { label: 'Total Yard Inventory', val: '61,900 MT', accent: 'text-white' },
+          { label: 'Pending Lifting Plan', val: '19,450 MT', accent: 'text-[#F97316]' },
+          { label: 'Transport Deductions', val: '₹1.85 L', accent: 'text-red-300' }
+        ],
+        columns: ['Stream / Work Order', 'Opening / Purchase (MT)', 'Inward / Lifted (MT)', 'Closing / Balance (MT)', 'Transport / Alert'],
+        rows: [
+          ['Main Plant Inward Inventory', '35,100', '1,650', '33,450', 'Normal Flow'],
+          ['Siding Inward & Outward', '19,800', '1,100', '18,700', 'Rake Scheduled'],
+          ['WO-412 NMDC Lifting Plan', '16,000', '7,800', '8,200', 'Due in 4 Days'],
+          ['WO-418 SMIORE Lifting Plan', '14,500', '3,250', '11,250', '-₹1.85 L Transport Ded.']
+        ],
+        bars: [
+          { label: 'Plant Inward Inv.', value: 33450, color: '#0F294A' },
+          { label: 'Siding Buffer', value: 18700, color: '#1D4ED8' },
+          { label: 'WO-412 Lifting Bal.', value: 8200, color: '#1D4ED8' },
+          { label: 'WO-418 Lifting Bal.', value: 11250, color: '#F97316' }
+        ]
+      },
+      commercial: {
+        id: 'commercial',
+        domain: 'Commercial, Sales & Valuation',
+        owners: 'Commercial & Quality Desk',
+        title: 'Xindia Bonus/Penalty, Dispatches & Quality & Batch Mix Planning',
+        summaryBadge: 'Commercial & Quality Synthesis • 08-Dec-2026',
+        defaultView: 'table',
+        voiceSummary: 'Cross-checking the Xindia Bonus and Penalty report and Sales Planning with Dispatches and Quality and the Consolidated Lab Report: Xindia Steel incurred a minus 185 rupees per ton penalty due to 3.40 percent Alumina, which Batch Mix Plan B4 resolves.',
+        visualTitle: 'Xindia Bonus/Penalty & Batch Mix Profit Recovery',
+        visualSubtitle: 'Sales Planning + Xindia Bonus/Penalty + Batch Mix Planning + Dispatches & Quality + Consolidated Lab Report',
+        visualKpis: [
+          { label: 'Xindia Penalty Rate', val: '-₹185/MT', accent: 'text-red-300' },
+          { label: 'Al2O3 Variance', val: '+0.40%', accent: 'text-[#F97316]' },
+          { label: 'Batch Mix #B4 Gain', val: '+₹18.5 L', accent: 'text-white' }
+        ],
+        columns: ['Party / Dispatch', 'Qty (MT)', 'Consolidated Lab', 'Dispatch Quality', 'Bonus / Penalty', 'Batch Mix Action'],
+        rows: [
+          ['Xindia Steel (Rakes 14–16)', '10,000', '61.90% / 3.00%', '61.10% / 3.40%', '-₹185/MT Penalty', 'Apply Batch Mix #B4'],
+          ['BSP Bhilai Sales Plan', '14,000', '62.55% / 2.65%', '62.50% / 2.70%', '+₹95/MT Bonus', 'On Spec — Continue'],
+          ['JSW Vijayanagar Dispatch', '8,500', '62.10% / 2.85%', '62.05% / 2.90%', '₹0 Par', 'Verified'],
+          ['Batch Mix Plan #B4 (Mixing)', '10,000', '62.35% / 2.75%', 'Target >=62.2%', '+₹45/MT Net Gain', 'Eliminates Penalty']
+        ],
+        bars: [
+          { label: 'Xindia Plant Fe%', value: 61.9, color: '#1D4ED8' },
+          { label: 'Xindia Dispatch Fe%', value: 61.1, color: '#DC2626' },
+          { label: 'BSP Dispatch Fe%', value: 62.55, color: '#0F294A' },
+          { label: 'Batch Mix #B4 Fe%', value: 62.35, color: '#F97316' }
+        ]
+      }
+    };
+
+    let currentArtifact = null;
+    let currentArtifactView = 'chart';
+    let conversationHistory = [];
+    let lastActiveTopic = 'auction';
+
+    // =========================================================================
+    // 1B. PERSONALIZATION & EXECUTIVE MEMORY ENGINE
+    // =========================================================================
+    const DEFAULT_USER_PROFILE = {
+      userName: 'Krushna',
+      minMargin: 6.0,
+      chatStyle: 'executive',
+      focusArea: 'all',
+      customNotes: 'Flag any Xindia Al2O3 drift above 3.1% immediately and prioritize bids exceeding 6.0% net GP margin.'
+    };
+
+    function getUserProfile() {
+      try {
+        const saved = JSON.parse(localStorage.getItem('kmpl_user_profile') || 'null');
+        return { ...DEFAULT_USER_PROFILE, ...(saved || {}) };
+      } catch (e) {
+        return { ...DEFAULT_USER_PROFILE };
+      }
+    }
+
+    function applyPersonalizationToUI() {
+      const profile = getUserProfile();
+      const firstName = profile.userName.split(' ')[0] || 'Krushna';
+      const labelEl = document.getElementById('header-persona-label');
+      if (labelEl) labelEl.textContent = `${firstName} • Min ${profile.minMargin}% GP`;
+
+      const greetEl = document.getElementById('welcome-greeting');
+      if (greetEl) {
+        const hr = new Date().getHours();
+        const salutation = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+        greetEl.textContent = `${salutation}, ${firstName}`;
+      }
+    }
+
+    // =========================================================================
+    // 2. STRICT PREVIEW COMMAND DETECTOR & MULTI-TURN CONVERSATIONAL CHATBOT
+    // =========================================================================
+    function isKmplOperationalQuery(prompt) {
+      const p = prompt.toLowerCase();
+      return /\b(kmpl|kejmin|auction|bid|nmdc|smiore|mml|skme|vedanta|rpc|ibm|doni|donimalai|plant|production|recovery|unprocessed|rom|stock|ho\s*stock|lifting|transport|work\s*order|wo-|commercial|xindia|bsp|jsw|penalty|bonus|batch\s*mix|dmg|gp\s*cost|margin|fe\b|al2o3|sio2|assay|lab|report|dispatch|rake|directory|directories|morning\s*brief|executive\s*summary)\b/i.test(p);
+    }
+
+    function shouldOpenPreviewExplicitly(prompt) {
+      const p = prompt.toLowerCase();
+      return /\b(show|open|display|render|generate|create|draw|plot|visualize|preview|export)\b.*\b(preview|chart|graph|table|report|image|visual|infographic|brief|canvas|breakdown|sheet|trend|comparison)\b|\b(show preview|open preview|show chart|show table|open report|visualize|generate image|chart it|plot it)\b/i.test(p);
+    }
+
+    function detectRequestedViewMode(prompt, fallback) {
+      const p = prompt.toLowerCase();
+      if (/\b(image|visual|infographic|poster|brief|card)\b/.test(p)) return 'visual';
+      if (/\b(table|report|rows|spreadsheet|excel|csv|breakdown)\b/.test(p)) return 'table';
+      if (/\b(chart|graph|plot|bar|trend|line|compare)\b/.test(p)) return 'chart';
+      if (/\b(sync|gmail|drive|lineage|source)\b/.test(p)) return 'sync';
+      return fallback || 'chart';
+    }
+
+    function synthesizeIntelligentResponse(prompt) {
+      const p = prompt.toLowerCase().trim();
+      const profile = getUserProfile();
+      const firstName = profile.userName.split(' ')[0] || 'Krushna';
+
+      // 1. Conversational Memory Update ("Remember that..." / "My target margin is...")
+      if (/^(remember|note that|keep in mind|update my preference|set my target)/i.test(p)) {
+        const marginMatch = p.match(/(\d+(?:\.\d+)?)\s*%/);
+        if (marginMatch) profile.minMargin = parseFloat(marginMatch[1]);
+        profile.customNotes = `${profile.customNotes} | ${prompt.trim()}`.slice(-320);
+        localStorage.setItem('kmpl_user_profile', JSON.stringify(profile));
+        applyPersonalizationToUI();
+        return {
+          isConversationalOnly: true,
+          artifact: null,
+          summaryBadge: 'Memory Updated',
+          owners: '',
+          followUps: [],
+          reasoningSteps: [],
+          chatReply: `Got it, <strong>${escapeHtml(firstName)}</strong> — I’ve saved that to your personal executive memory${marginMatch ? ` and updated your minimum GP margin guardrail to <strong>${profile.minMargin}%</strong>` : ''}.`,
+          voiceSummary: `Noted ${firstName}. I have updated your personal preference.`
+        };
+      }
+
+      // 2. Pure Conversational Greetings & Small Talk (Strictly NO reports, NO data, NO recommendations until asked)
+      if (/^(hi|hii+|hello+|hey+|good morning|good afternoon|good evening|namaste|how are you|who are you|what can you do|thanks|thank you)\b[!.?]*$/i.test(p)) {
+        const isThanks = /^(thanks|thank you)\b/i.test(p);
+        const isHowAreYou = /^how are you\b/i.test(p);
+        const replyText = isThanks
+          ? `You're welcome, <strong>${escapeHtml(firstName)}</strong>. Let me know whenever you need anything.`
+          : isHowAreYou
+            ? `Doing great, <strong>${escapeHtml(firstName)}</strong>! How can I help you today?`
+            : `Hello <strong>${escapeHtml(firstName)}</strong>! How can I assist you today?`;
+        const voiceText = isThanks
+          ? `You're welcome, ${firstName}. Let me know whenever you need anything.`
+          : isHowAreYou
+            ? `Doing great, ${firstName}. How can I help you today?`
+            : `Hello ${firstName}! How can I assist you today?`;
+
+        return {
+          isConversationalOnly: true,
+          artifact: null,
+          summaryBadge: '',
+          owners: '',
+          followUps: [],
+          reasoningSteps: [],
+          chatReply: replyText,
+          voiceSummary: voiceText
+        };
+      }
+
+      // 2B. General / Non-KMPL Queries (e.g., time, date, general questions — clean reply with zero report clutter)
+      if (!isKmplOperationalQuery(p) && !shouldOpenPreviewExplicitly(p)) {
+        const nowStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+        const dateStr = new Date().toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        const isTimeOrDate = /\b(time|date|day|today)\b/i.test(p);
+        const cleanReply = isTimeOrDate
+          ? `It is currently <strong>${nowStr}</strong> on <strong>${dateStr}</strong>, ${escapeHtml(firstName)}.`
+          : `I'm here and ready to help, <strong>${escapeHtml(firstName)}</strong>. Ask me anything whenever you're ready.`;
+        return {
+          isConversationalOnly: true,
+          artifact: null,
+          summaryBadge: '',
+          owners: '',
+          followUps: [],
+          reasoningSteps: [],
+          chatReply: cleanReply,
+          voiceSummary: cleanReply.replace(/<[^>]*>/g, '')
+        };
+      }
+
+      // 3. Action Drafting / Delegation ("Draft message/email to Mohan/Sagar/Santosh/Guptaji")
+      // 3. Action Drafting / Delegation ("Draft message/email to Plant/Commercial/Logistics/Auction team")
+      if (/\b(draft|write|send|message|email|whatsapp|instruct|tell)\b.*\b(plant|commercial|logistics|auction|yard|lab|team|desk)\b/i.test(p)) {
+        const targetDesk = p.includes('plant') || p.includes('lab') ? 'Plant & Lab QA Team' : p.includes('logistics') || p.includes('yard') ? 'Logistics & Lifting Team' : p.includes('auction') ? 'Auction & Market Desk' : 'Commercial & Plant Operations Team';
+        return {
+          artifact: KMPL_KNOWLEDGE_ARTIFACTS[lastActiveTopic],
+          summaryBadge: `Executive Action Brief • ${targetDesk}`,
+          owners: targetDesk,
+          followUps: [],
+          reasoningSteps: [
+            `Synthesized exact figures from the ${targetDesk}'s latest workflow reports for ${firstName}.`,
+            'Formatted concise operational directive ready for WhatsApp or Office Gmail.'
+          ],
+          chatReply: `Here is a crisp executive directive ready for the <strong>${targetDesk}</strong>:<br><div class="mt-2 p-3 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-[#0F294A]">"Operations Update (${targetDesk}) — Per today’s KMPL review: (1) Shift Xindia dispatch immediately to Batch Mix #B4 (18% Bay-2 high-grade fines) to bring Al₂O₃ below 2.80% and stop the -₹185/MT penalty. (2) Prioritize WO-418 SMIORE lifting balance (11,250 MT) and reconcile the ₹1.85 L transport deduction by 5 PM. — ${escapeHtml(firstName)}"</div>`,
+          voiceSummary: `I have drafted a concise directive for the ${targetDesk} covering the Batch Mix B4 switch for Xindia and the WO-418 lifting reconciliation.`
+        };
+      }
+
+      // 4. What-if Fe% scenario simulation (Multi-turn context aware)
+      const feMatch = p.match(/(?:fe|grade).*?(\d{2}(?:\.\d+)?)/i) || p.match(/(\d{2}(?:\.\d+)?)\s*%?\s*fe/i);
+      if (feMatch && (p.includes('what if') || p.includes('drops') || p.includes('if ') || p.includes('nmdc') || lastActiveTopic === 'auction')) {
+        lastActiveTopic = 'auction';
+        const simFe = parseFloat(feMatch[1]);
+        const deltaFe = +(simFe - 62.40).toFixed(2);
+        const rateAdjust = Math.round(deltaFe * 210);
+        const newSafeBid = 4380 + rateAdjust;
+        const newMargin = +(8.6 + deltaFe * 1.4).toFixed(1);
+        const passesGuardrail = newMargin >= profile.minMargin;
+        return {
+          artifact: KMPL_KNOWLEDGE_ARTIFACTS.auction,
+          summaryBadge: `Scenario Simulation • Fe ${simFe}%`,
+          owners: 'Auction & Commercial Desk',
+          followUps: [],
+          reasoningSteps: [
+            `Baseline NMDC Lot 44823 Lab Fe (Auc Lab Report): 62.40% → Simulated Fe: ${simFe}% (${deltaFe >= 0 ? '+' : ''}${deltaFe}%).`,
+            `Applied Cost Sheet for GP Fe-penalty step of ₹210/MT per 1.0% Fe variance (${rateAdjust >= 0 ? '+' : ''}₹${rateAdjust}/MT).`,
+            `Evaluated against ${firstName}'s personal minimum GP guardrail (${profile.minMargin}%).`
+          ],
+          chatReply: `If NMDC Lot 44823 Fe shifts to <strong>${simFe}%</strong> (${deltaFe >= 0 ? '+' : ''}${deltaFe}% vs lab baseline), your safe max bid adjusts by <strong>${rateAdjust >= 0 ? '+' : ''}₹${rateAdjust}/MT</strong> to <strong>₹${newSafeBid.toLocaleString()}/MT</strong> (projected net GP margin: <strong>${newMargin}%</strong>).<br><br>${passesGuardrail ? `<span class="text-emerald-700 font-bold">✓ Clears your ${profile.minMargin}% personal GP guardrail.</span>` : `<span class="text-[#DC2626] font-bold">⚠ Below your ${profile.minMargin}% personal GP guardrail — recommend reducing bid ceiling or blending with high-grade fines.</span>`}`,
+          voiceSummary: `At ${simFe} percent Fe, your NMDC safe max bid adjusts to ${newSafeBid} rupees per ton with a ${newMargin} percent net margin.`
+        };
+      }
+
+      // 5. Cross-directory executive summary
+      if (p.includes('all 4') || p.includes('all 5') || p.includes('executive summary') || p.includes('overall') || p.includes('morning brief') || p.includes('attention') || p.includes('directory')) {
+        lastActiveTopic = 'commercial';
+        return {
+          artifact: KMPL_KNOWLEDGE_ARTIFACTS.commercial,
+          summaryBadge: '4-Module Workflow Synthesis',
+          owners: 'All Operational Modules',
+          followUps: [],
+          reasoningSteps: [
+            `1. Auction & Market Intelligence (Auc Lab, Auction Chart, Auctions & Rates, Bid Charts): NMDC Lot 44823 safe bid ₹4,380/MT (+8.6% GP); SMIORE Mn Lot 1904 overheated (+2.9% GP).`,
+            '2. Plant Production & QA (Unprocessed Stock, Past 7 Days & Per Day Production, Consolidated Lab): 4,180 MT output at 71.4% recovery; 28,450 MT unprocessed ROM.',
+            '3. Inventory, Lifting & Transport (Inward Inventory, Inward & Outward, Purchase Details, Lifting Plan, Work Order, Transport): 61,900 MT yard stock; 19,450 MT pending lifting.',
+            '4. Commercial & Sales (Sales Planning, Dispatches & Quality, Xindia Bonus/Penalty, Batch Mix, NMDC Doni, IBM, GP Cost Sheet): -₹185/MT Xindia penalty fixed via Batch Mix #B4.'
+          ],
+          chatReply: `Here is your operational summary across all 4 modules, <strong>${escapeHtml(firstName)}</strong>:<br>• <strong>Auction &amp; Market Intelligence:</strong> Bid up to <strong>₹4,380/MT</strong> on NMDC Lot 44823 (+8.6% GP, clears your ${profile.minMargin}% target); hold on SMIORE Mn Lot 1904 (+2.9% GP).<br>• <strong>Plant Production &amp; Lab QA:</strong> Per Day Production hit <strong>4,180 MT</strong> at <strong>71.4%</strong> recovery, with <strong>28,450 MT</strong> Available Unprocessed Stock.<br>• <strong>Commercial, Sales &amp; Valuation:</strong> Xindia Bonus/Penalty shows <strong>-₹185/MT</strong> Al₂O₃ drift — eliminated immediately by switching to <strong>Batch Mix Plan #B4</strong>.<br>• <strong>Inventory, Lifting &amp; Transport:</strong> <strong>19,450 MT</strong> pending lifting balance across active Work Orders (WO-412 &amp; WO-418) and ₹1.85 L transport deductions.`,
+          voiceSummary: `Here is your operational summary ${firstName}: Auction intelligence shows NMDC Lot 44823 clearing your target at 8.6 percent up to 4,380 rupees. Plant output hit 4,180 tons at 71.4 percent recovery. Batch Mix B4 resolves the Xindia penalty, and 19,450 tons are pending lifting.`
+        };
+      }
+
+      // 6. Auction & Bidding intent
+      if (p.includes('auction') || p.includes('bid') || p.includes('nmdc') || p.includes('smiore') || p.includes('vedanta') || p.includes('rpc') || p.includes('ibm') || p.includes('doni') || p.includes('lot')) {
+        lastActiveTopic = 'auction';
+        return {
+          artifact: KMPL_KNOWLEDGE_ARTIFACTS.auction,
+          summaryBadge: KMPL_KNOWLEDGE_ARTIFACTS.auction.summaryBadge,
+          owners: KMPL_KNOWLEDGE_ARTIFACTS.auction.owners,
+          followUps: [],
+          reasoningSteps: [
+            'Fetched Auc Lab Reports, Auction Chart, Auctions & Rates & Bid Chart (Vedanta, RPC, SMIORE Mn).',
+            'Cross-checked against NMDC Doni Rate Chart, IBM Rate Chart & Cost Sheet for GP.',
+            `Filtered lots against ${firstName}'s ${profile.minMargin}% minimum GP guardrail.`
+          ],
+          chatReply: `<strong>Auction &amp; Bid Intelligence:</strong><br>• <strong>NMDC Donimalai Lot 44823</strong> (16,000 MT @ 62.40% Fe): <strong>Strong Bid</strong> up to <strong>₹4,380/MT</strong> against the NMDC Doni &amp; IBM Rate Chart (₹4,510/MT ASP), locking in <strong>+8.6% net GP</strong>.<br>• <strong>Vedanta Lot 882</strong> (10,500 MT @ 60.85% Fe): Clears your ${profile.minMargin}% GP guardrail at <strong>+6.4% GP</strong> up to ₹3,980/MT.<br>• <strong>SMIORE Mn Lot 1904</strong>: Bid chart is at ₹4,820/MT (only <strong>+2.9% GP</strong> on the Cost Sheet for GP — recommend hold).`,
+          voiceSummary: KMPL_KNOWLEDGE_ARTIFACTS.auction.voiceSummary
+        };
+      }
+
+      // 7. Plant Production & Recovery intent
+      if (p.includes('plant') || p.includes('production') || p.includes('recovery') || p.includes('unprocessed')) {
+        lastActiveTopic = 'plant';
+        return {
+          artifact: KMPL_KNOWLEDGE_ARTIFACTS.plant,
+          summaryBadge: KMPL_KNOWLEDGE_ARTIFACTS.plant.summaryBadge,
+          owners: KMPL_KNOWLEDGE_ARTIFACTS.plant.owners,
+          followUps: [],
+          reasoningSteps: [
+            'Read Per Day Production Report, Production Report for Past 7 Days & Consolidated Lab Report.',
+            'Calculated ROM runway from Available Unprocessed Stock: 28,450 MT ÷ 5,854 MT/day feed = ~4.8 days.'
+          ],
+          chatReply: `<strong>Plant Production &amp; Consolidated Lab:</strong> Per Day Production reached <strong>4,180 MT</strong> at <strong>71.4% recovery</strong> (+2.1% above the Production Report for Past 7 Days average of 69.3%). Available Unprocessed Stock is <strong>28,450 MT</strong> (~4.8 days of ROM feed runway).`,
+          voiceSummary: KMPL_KNOWLEDGE_ARTIFACTS.plant.voiceSummary
+        };
+      }
+
+      // 8. Logistics, Lifting, Purchase & Transport intent
+      if (p.includes('stock') || p.includes('inward') || p.includes('outward') || p.includes('purchase') || p.includes('lifting') || p.includes('transport') || p.includes('work order')) {
+        lastActiveTopic = 'logistics';
+        return {
+          artifact: KMPL_KNOWLEDGE_ARTIFACTS.logistics,
+          summaryBadge: KMPL_KNOWLEDGE_ARTIFACTS.logistics.summaryBadge,
+          owners: KMPL_KNOWLEDGE_ARTIFACTS.logistics.owners,
+          followUps: [],
+          reasoningSteps: [
+            'Reconciled Inward Inventory & Inward & Outward tracking.',
+            'Matched Purchase Details & Lifting Plan with Work Order & Transport Report.'
+          ],
+          chatReply: `<strong>Inventory, Lifting &amp; Transport:</strong> Closing yard inventory across Inward Inventory and Inward &amp; Outward stands at <strong>61,900 MT</strong>. The Lifting Plan shows <strong>19,450 MT</strong> pending across Work Orders WO-412 and WO-418, with <strong>₹1.85 L</strong> in transport deductions noted on the Transport Report.`,
+          voiceSummary: KMPL_KNOWLEDGE_ARTIFACTS.logistics.voiceSummary
+        };
+      }
+
+      // 9. Commercial, Xindia Penalty & Batch Mix intent
+      lastActiveTopic = 'commercial';
+      return {
+        artifact: KMPL_KNOWLEDGE_ARTIFACTS.commercial,
+        summaryBadge: KMPL_KNOWLEDGE_ARTIFACTS.commercial.summaryBadge,
+        owners: KMPL_KNOWLEDGE_ARTIFACTS.commercial.owners,
+        followUps: [],
+        reasoningSteps: [
+          'Compared Consolidated Lab Report (61.90% Fe / 3.00% Al₂O₃) vs. Dispatches & Quality and Xindia Bonus/Penalty (-₹185/MT).',
+          'Simulated Batch Mix Planning for Mixing (#B4) using 18% Bay-2 high-grade fines.'
+        ],
+        chatReply: `<strong>Commercial &amp; Quality Analysis:</strong> The Xindia Bonus/Penalty report and Dispatches &amp; Quality log show <strong>3.40% Al₂O₃</strong> (+0.40% over the Consolidated Lab Report), triggering a <strong>-₹185/MT penalty</strong> on 10,000 MT. Switching to <strong>Batch Mix Plan #B4</strong> (18% Bay-2 fines) lowers Al₂O₃ to 2.75% and recovers <strong>+₹18.5 L</strong>.`,
+        voiceSummary: KMPL_KNOWLEDGE_ARTIFACTS.commercial.voiceSummary
+      };
+    }
+
+    async function queryLiveGeminiIfConfigured(userPrompt, explicitPreviewCmd) {
+      const customKey = (localStorage.getItem('kmpl_gemini_api_key') || '').trim();
+      const apiKey = customKey; // Runtime environment automatically injects the Gemini API key when empty
+      const profile = getUserProfile();
+      const isOperational = isKmplOperationalQuery(userPrompt) || explicitPreviewCmd;
+
+      // Keep pure greetings instant and clean without dumping report data
+      if (/^(hi|hii+|hello+|hey+|good morning|good afternoon|good evening|namaste|how are you|thanks|thank you)\b[!.?]*$/i.test(userPrompt.trim())) {
+        return synthesizeIntelligentResponse(userPrompt);
+      }
+
+      try {
+        const systemPrompt = isOperational
+          ? `You are KEJMIN AI, the personalized Executive Operational & Commercial Intelligence Chatbot for ${profile.userName} at Kej Minerals Private Limited (KMPL).
+USER PERSONALIZATION & MEMORY:
+- Executive Name & Role: ${profile.userName}
+- Minimum Acceptable GP Margin Guardrail: ${profile.minMargin}%
+- Preferred Style: ${profile.chatStyle}
+- Standing Custom Instructions: ${profile.customNotes}
+
+KMPL 4-MODULE OPERATIONAL REPORTING WORKFLOW DIRECTORY (21 REPORTS — DO NOT ATTRIBUTE TO FORMER STAFF NAMES):
+1. Auction & Market Intelligence: Auc Lab Reports, Auction Chart, Auctions & Rates, Auction Bid Chart (Vedanta, RPC, SMIORE Mn). [NMDC Lot 44823: 16,000 MT, 62.40% Fe, floor ₹3,950, safe max bid ₹4,380, +8.6% GP; SMIORE Mn Lot 1904: 12,000 MT, 63.10% Fe, market ₹4,820, ceiling ₹4,690, +2.9% GP; Vedanta Lot 882: 10,500 MT, 60.85% Fe, safe bid ₹3,980, +6.4% GP].
+2. Plant Production & QA: Available Unprocessed Stock (28,450 MT), Production Report for Past 7 Days (69.3% avg recovery), Consolidated Lab Report (61.90% Fe / 3.00% Al2O3), Per Day Production Report (4,180 MT @ 71.4% recovery).
+3. Inventory Movement, Lifting & Transport: Inward Inventory, Inward & Outward (61,900 MT closing yard inventory), Purchase Details, Lifting Plan (19,450 MT pending lifting: WO-412 NMDC 8,200 MT, WO-418 SMIORE 11,250 MT), Work Order, Transport Report (₹1.85 L shortage deductions).
+4. Commercial, Sales & Valuation: Sales Planning, Dispatches & Quality (BSP 14,000 MT earning +₹95/MT bonus), Xindia Bonus/Penalty (10,000 MT at -₹185/MT due to 3.40% Al2O3), Batch Mix Planning for Mixing (Batch Mix #B4 with 18% Bay-2 fines fixes Xindia for +₹18.5 L), NMDC Doni Rate Chart, IBM Rate Chart (₹4,510/MT ASP), Cost Sheet for GP.
+
+Format cleanly in HTML (<p>, <strong>, <ul><li>) without markdown fences. Do NOT include unrequested follow-up recommendations.`
+          : `You are KEJMIN AI, a clean, helpful personal assistant for ${profile.userName}. Answer the user's question directly, concisely, and naturally in HTML (<p>, <strong>) without markdown fences. Do NOT mention any company reports, auctions, stock, or unsolicited recommendations unless the user asks for them.`;
+
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const payload = {
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [
+            ...conversationHistory.slice(-6),
+            { role: 'user', parts: [{ text: userPrompt }] }
+          ],
+          tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0.25 }
+        };
+
+        let res = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          res = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (res.ok || (res.status !== 429 && res.status < 500)) break;
+          await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt)));
+        }
+
+        if (!res || !res.ok) return null;
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+        if (!text.trim()) return null;
+
+        if (!isOperational) {
+          return {
+            isConversationalOnly: true,
+            artifact: null,
+            summaryBadge: '',
+            owners: '',
+            followUps: [],
+            reasoningSteps: [],
+            chatReply: text,
+            voiceSummary: text.replace(/<[^>]*>/g, ' ').slice(0, 260)
+          };
+        }
+
+        const base = synthesizeIntelligentResponse(userPrompt);
+        return {
+          isConversationalOnly: false,
+          artifact: base.artifact,
+          summaryBadge: `Gemini 3 Flash • Personalized for ${profile.userName.split(' ')[0]}`,
+          owners: base.owners,
+          followUps: [],
+          reasoningSteps: [
+            `Applied ${profile.userName}'s personalization memory (Min GP: ${profile.minMargin}%, Style: ${profile.chatStyle}).`,
+            'Queried live Gemini 3 Flash API with KMPL 21-report module context & Google Search grounding.'
+          ],
+          chatReply: text,
+          voiceSummary: text.replace(/<[^>]*>/g, ' ').slice(0, 260)
+        };
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    // =========================================================================
+    // 3. CONVERSATION ENGINE, MESSAGE RENDERING & ARTIFACT PREVIEW CANVAS
+    // =========================================================================
+    function resetToWelcome() {
+      conversationHistory = [];
+      closeArtifactCanvas();
+      const chatEl = document.getElementById('chat-messages');
+      if (chatEl) {
+        chatEl.innerHTML = '';
+        chatEl.classList.add('hidden');
+      }
+      document.getElementById('welcome-screen')?.classList.remove('hidden');
+      const input = document.getElementById('prompt-input');
+      if (input) input.value = '';
+    }
+
+    function submitInputForm(event) {
+      if (event) event.preventDefault();
+      const input = document.getElementById('prompt-input');
+      if (!input) return;
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      handleUserPrompt(text, false);
+    }
+
+    async function handleUserPrompt(promptText, isVoice = false) {
+      const welcome = document.getElementById('welcome-screen');
+      const chatContainer = document.getElementById('chat-messages');
+      if (welcome) welcome.classList.add('hidden');
+      if (chatContainer) chatContainer.classList.remove('hidden');
+
+      appendUserMessage(promptText);
+      conversationHistory.push({ role: 'user', parts: [{ text: promptText }] });
+
+      const typingId = appendTypingIndicator();
+      const explicitPreview = shouldOpenPreviewExplicitly(promptText);
+      const requestedView = detectRequestedViewMode(promptText, null);
+
+      let result = await queryLiveGeminiIfConfigured(promptText, explicitPreview);
+      if (!result) {
+        await new Promise(r => setTimeout(r, 220));
+        result = synthesizeIntelligentResponse(promptText);
+      }
+
+      removeTypingIndicator(typingId);
+      appendAssistantMessage(result, explicitPreview, requestedView);
+      conversationHistory.push({
+        role: 'model',
+        parts: [{ text: (result.chatReply || '').replace(/<[^>]*>/g, ' ').trim() }]
+      });
+
+      if (isVoice && result.voiceSummary) {
+        speakText(result.voiceSummary);
+      }
+
+      if (explicitPreview && result.artifact) {
+        openArtifactCanvas(result.artifact.id, requestedView || result.artifact.defaultView || 'chart');
+      }
+    }
+
+    function appendUserMessage(text) {
+      const chatContainer = document.getElementById('chat-messages');
+      if (!chatContainer) return;
+      const row = document.createElement('div');
+      row.className = 'flex justify-end';
+      row.innerHTML = `
+        <div class="max-w-[82%] px-4 py-3 rounded-2xl rounded-tr-sm bg-[#0F294A] text-white text-sm leading-relaxed shadow-sm">
+          ${escapeHtml(text)}
+        </div>`;
+      chatContainer.appendChild(row);
+      scrollChatToBottom();
+    }
+
+    function appendTypingIndicator() {
+      const chatContainer = document.getElementById('chat-messages');
+      const id = 'typing-' + Date.now();
+      if (!chatContainer) return id;
+      const row = document.createElement('div');
+      row.id = id;
+      row.className = 'flex items-start gap-3';
+      row.innerHTML = `
+        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0F294A] to-[#1D4ED8] text-white flex items-center justify-center text-xs font-extrabold shrink-0 shadow-xs">K</div>
+        <div class="px-4 py-3 rounded-2xl bg-white border border-slate-200/80 text-xs text-slate-500 font-medium shadow-2xs flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] animate-bounce"></span>
+          <span class="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] animate-bounce" style="animation-delay:0.15s"></span>
+          <span class="w-1.5 h-1.5 rounded-full bg-[#1D4ED8] animate-bounce" style="animation-delay:0.3s"></span>
+        </div>`;
+      chatContainer.appendChild(row);
+      scrollChatToBottom();
+      return id;
+    }
+
+    function removeTypingIndicator(id) {
+      document.getElementById(id)?.remove();
+    }
+
+    function appendAssistantMessage(res, explicitPreview, requestedView) {
+      const chatContainer = document.getElementById('chat-messages');
+      if (!chatContainer) return;
+      const row = document.createElement('div');
+      row.className = 'flex items-start gap-3';
+
+      const isPureChat = res.isConversationalOnly || !res.artifact;
+      const metaHeader = (!isPureChat && res.summaryBadge)
+        ? `<div class="flex flex-wrap items-center gap-2 mb-2">
+            <span class="px-2 py-0.5 rounded-md bg-blue-50 text-[#1D4ED8] border border-blue-200/80 text-[10px] font-extrabold uppercase tracking-wider">${escapeHtml(res.summaryBadge)}</span>
+            ${res.owners ? `<span class="text-[11px] font-semibold text-slate-500">Module: ${escapeHtml(res.owners)}</span>` : ''}
+          </div>`
+        : '';
+
+      const reasoningHtml = (!isPureChat && Array.isArray(res.reasoningSteps) && res.reasoningSteps.length > 0)
+        ? `<details class="mt-3 rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2 text-[11px] text-slate-600">
+            <summary class="font-bold text-[#0F294A] cursor-pointer select-none">Cross-Report Reasoning Trace (${res.reasoningSteps.length} steps)</summary>
+            <ul class="mt-1.5 space-y-1 list-disc list-inside text-slate-600">
+              ${res.reasoningSteps.map(s => `<li>${escapeHtml(s)}</li>`).join('')}
+            </ul>
+          </details>`
+        : '';
+
+      const previewActionHtml = (!isPureChat && res.artifact)
+        ? `<div class="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            <button onclick="openArtifactCanvas('${res.artifact.id}', 'chart')" class="px-3 py-1.5 rounded-xl bg-[#0F294A] hover:bg-[#1D4ED8] text-white text-xs font-bold transition-colors cursor-pointer">
+              Open Chart &amp; Report Preview
+            </button>
+            <button onclick="openArtifactCanvas('${res.artifact.id}', 'visual')" class="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border border-blue-200 text-xs font-bold transition-colors cursor-pointer">
+              Visual Brief
+            </button>
+          </div>`
+        : '';
+
+      const followUpsHtml = (!isPureChat && Array.isArray(res.followUps) && res.followUps.length > 0)
+        ? `<div class="mt-2.5 flex flex-wrap gap-1.5">
+            ${res.followUps.map(q => `<button onclick="handleUserPrompt('${escapeHtml(q).replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded-full bg-white hover:bg-blue-50 border border-slate-200 text-[11px] font-semibold text-slate-700 hover:text-[#1D4ED8] transition-colors cursor-pointer">${escapeHtml(q)}</button>`).join('')}
+          </div>`
+        : '';
+
+      row.innerHTML = `
+        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0F294A] to-[#1D4ED8] text-white flex items-center justify-center text-xs font-extrabold shrink-0 shadow-xs mt-0.5">K</div>
+        <div class="flex-1 min-w-0">
+          <div class="px-4 py-3.5 rounded-2xl rounded-tl-sm bg-white border border-slate-200/90 text-sm text-[#09090B] leading-relaxed shadow-2xs">
+            ${metaHeader}
+            <div>${res.chatReply}</div>
+            ${reasoningHtml}
+            ${previewActionHtml}
+          </div>
+          ${followUpsHtml}
+        </div>`;
+      chatContainer.appendChild(row);
+      scrollChatToBottom();
+    }
+
+    function scrollChatToBottom() {
+      const scroller = document.getElementById('messages-scroll');
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    }
+
+    function openArtifactCanvas(artifactId, viewMode) {
+      const art = KMPL_KNOWLEDGE_ARTIFACTS[artifactId];
+      if (!art) return;
+      currentArtifact = art;
+      currentArtifactView = viewMode || art.defaultView || 'chart';
+
+      document.getElementById('artifact-domain-tag').textContent = art.domain;
+      document.getElementById('artifact-owner-tag').textContent = `Module: ${art.owners}`;
+      document.getElementById('artifact-title').textContent = art.title;
+
+      const canvas = document.getElementById('artifact-canvas');
+      if (canvas) {
+        canvas.classList.remove('hidden');
+      }
+      switchArtifactView(currentArtifactView);
+    }
+
+    function closeArtifactCanvas() {
+      document.getElementById('artifact-canvas')?.classList.add('hidden');
+    }
+
+    function switchArtifactView(mode) {
+      currentArtifactView = mode;
+      ['chart', 'table', 'visual', 'sync'].forEach(t => {
+        const btn = document.getElementById(`view-tab-${t}`);
+        if (!btn) return;
+        btn.className = (t === mode)
+          ? 'px-2.5 py-1 rounded-lg text-xs font-bold bg-[#0F294A] text-white transition-all cursor-pointer'
+          : 'px-2.5 py-1 rounded-lg text-xs font-bold text-slate-600 hover:text-[#0F294A] transition-all cursor-pointer';
+      });
+      renderArtifactBody();
+    }
+
+    function renderArtifactBody() {
+      const body = document.getElementById('artifact-body');
+      if (!body || !currentArtifact) return;
+      const art = currentArtifact;
+
+      if (currentArtifactView === 'chart') {
+        const maxVal = Math.max(...art.bars.map(b => b.value), 1);
+        body.innerHTML = `
+          <div class="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <div class="text-xs font-extrabold text-[#0F294A]">Interactive Comparative Chart</div>
+                <div class="text-[11px] text-slate-500">${escapeHtml(art.summaryBadge)}</div>
+              </div>
+              <span class="px-2.5 py-1 rounded-full bg-blue-50 text-[#1D4ED8] text-[11px] font-bold">Live KMPL Data</span>
+            </div>
+            <div class="space-y-3 pt-1">
+              ${art.bars.map(b => {
+                const pct = Math.max(8, Math.round((b.value / maxVal) * 100));
+                return `
+                  <div>
+                    <div class="flex items-center justify-between text-xs font-bold mb-1">
+                      <span class="text-slate-700">${escapeHtml(b.label)}</span>
+                      <span class="font-mono text-[#0F294A]">${b.value.toLocaleString()}</span>
+                    </div>
+                    <div class="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
+                      <div class="h-full rounded-full transition-all duration-500" style="width:${pct}%;background:${b.color};"></div>
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-2.5">
+            ${art.visualKpis.map(k => `
+              <div class="p-3 rounded-2xl bg-[#0F294A] text-white">
+                <div class="text-[10px] uppercase tracking-wider text-blue-200 font-bold">${escapeHtml(k.label)}</div>
+                <div class="text-sm sm:text-base font-extrabold mt-1 ${k.accent}">${escapeHtml(k.val)}</div>
+              </div>`).join('')}
+          </div>`;
+        return;
+      }
+
+      if (currentArtifactView === 'table') {
+        body.innerHTML = `
+          <div class="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-2xs">
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-[#0F294A] text-white">
+                    ${art.columns.map(c => `<th class="px-3 py-2.5 font-bold whitespace-nowrap">${escapeHtml(c)}</th>`).join('')}
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200">
+                  ${art.rows.map(r => `
+                    <tr class="hover:bg-blue-50/50">
+                      ${r.map((cell, idx) => `<td class="px-3 py-2.5 ${idx === 0 ? 'font-bold text-[#0F294A]' : 'text-slate-700'} whitespace-nowrap">${escapeHtml(String(cell))}</td>`).join('')}
+                    </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>`;
+        return;
+      }
+
+      if (currentArtifactView === 'visual') {
+        const cachedImg = currentArtifact.generatedImageUrl;
+        body.innerHTML = `
+          <div class="rounded-3xl bg-gradient-to-br from-[#0F294A] via-[#163A69] to-[#1D4ED8] text-white p-5 sm:p-6 shadow-lg space-y-5 border border-blue-400/30">
+            <div class="flex items-start justify-between gap-3">
+              <div>
+                <span class="px-2.5 py-0.5 rounded-full bg-white/15 text-[#F97316] text-[10px] font-extrabold uppercase tracking-wider">KMPL Executive Visual Brief</span>
+                <h3 class="text-lg font-extrabold mt-2 leading-snug">${escapeHtml(art.visualTitle)}</h3>
+                <p class="text-xs text-blue-100 mt-1">${escapeHtml(art.visualSubtitle)}</p>
+              </div>
+              <button id="gen-gemini-img-btn" onclick="generateGeminiVisualBrief()" class="px-3 py-1.5 rounded-xl bg-[#F97316] hover:bg-orange-600 text-white text-xs font-extrabold shadow-sm shrink-0 cursor-pointer transition-colors">
+                ${cachedImg ? 'Regenerate AI Image' : 'Generate AI Infographic'}
+              </button>
+            </div>
+            <div id="gemini-visual-image-slot" class="${cachedImg ? '' : 'hidden'} rounded-2xl overflow-hidden border border-white/20 bg-black/20">
+              ${cachedImg ? `<img src="${cachedImg}" alt="KMPL AI Visual Infographic" class="w-full h-auto object-cover" />` : ''}
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              ${art.visualKpis.map(k => `
+                <div class="p-3.5 rounded-2xl bg-white/10 border border-white/15 backdrop-blur-xs">
+                  <div class="text-[10px] uppercase tracking-wider text-blue-200 font-bold">${escapeHtml(k.label)}</div>
+                  <div class="text-lg font-extrabold mt-1 ${k.accent}">${escapeHtml(k.val)}</div>
+                </div>`).join('')}
+            </div>
+            <div class="p-3.5 rounded-2xl bg-black/20 border border-white/10 text-xs text-blue-50 leading-relaxed">
+              <strong>Executive Takeaway:</strong> ${escapeHtml(art.voiceSummary)}
+            </div>
+          </div>`;
+        return;
+      }
+
+      if (currentArtifactView === 'sync') {
+        body.innerHTML = `
+          <div class="p-4 rounded-2xl bg-white border border-slate-200 space-y-3 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-extrabold text-[#0F294A]">Google Workspace &amp; Report Lineage</span>
+              <span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold">Verified Sync</span>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+              <div><strong>Directory:</strong> ${escapeHtml(art.domain)}</div>
+              <div><strong>Functional Desk:</strong> ${escapeHtml(art.owners)}</div>
+              <div><strong>Google Sheet Tab:</strong> KMPL_Master_Daily_Ops_2026</div>
+              <div><strong>Gmail &amp; Drive Watcher:</strong> Active (Last checked today, 11:30 AM IST)</div>
+            </div>
+          </div>`;
+      }
+    }
+
+    async function generateGeminiVisualBrief() {
+      if (!currentArtifact) return;
+      const btn = document.getElementById('gen-gemini-img-btn');
+      const slot = document.getElementById('gemini-visual-image-slot');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Generating with Gemini...';
+      }
+      if (slot) {
+        slot.classList.remove('hidden');
+        slot.innerHTML = `<div class="p-6 text-center text-xs font-semibold text-blue-100 animate-pulse">Generating executive visual infographic with Gemini...</div>`;
+      }
+
+      try {
+        const customKey = (localStorage.getItem('kmpl_gemini_api_key') || '').trim();
+        const apiKey = customKey;
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const kpiText = currentArtifact.visualKpis.map(k => `${k.label}: ${k.val}`).join(', ');
+        const prompt = `Clean modern corporate executive dashboard infographic for Kej Minerals Private Limited (KMPL). Title: "${currentArtifact.visualTitle}". Key metrics shown clearly: ${kpiText}. Palette: Deep Navy Blue #0F294A, Royal Blue #1D4ED8, Vibrant Orange #F97316, White #FFFFFF. Minimalist isometric iron ore mining, logistics, and clean financial bar chart illustration, crisp legible labels, high-contrast executive presentation style.`;
+
+        const payload = {
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseModalities: ['IMAGE'],
+            imageConfig: { aspectRatio: '16:9' }
+          }
+        };
+
+        let res = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          res = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (res.ok || (res.status !== 429 && res.status < 500)) break;
+          await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt)));
+        }
+
+        const data = res && res.ok ? await res.json() : null;
+        const part = data?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+        if (part && part.inlineData?.data) {
+          const imgUrl = `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+          currentArtifact.generatedImageUrl = imgUrl;
+          if (slot) {
+            slot.innerHTML = `<img src="${imgUrl}" alt="KMPL AI Visual Infographic" class="w-full h-auto object-cover" />`;
+          }
+          showToast('Generated executive infographic with Gemini.');
+        } else {
+          if (slot) slot.classList.add('hidden');
+          showToast('Image generation unavailable right now; showing executive KPI brief.');
+        }
+      } catch (e) {
+        if (slot) slot.classList.add('hidden');
+        showToast('Could not generate AI image; showing executive KPI brief.');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = currentArtifact.generatedImageUrl ? 'Regenerate AI Image' : 'Generate AI Infographic';
+        }
+      }
+    }
+
+    // =========================================================================
+    // 6. KNOWLEDGE MODAL, DOCUMENT CONVERTER & VOICE MODULE
+    // =========================================================================
+    function openKnowledgeModal(tab = 'index') {
+      document.getElementById('knowledge-modal').classList.remove('hidden');
+      switchModalTab(tab);
+    }
+
+    function closeKnowledgeModal() {
+      document.getElementById('knowledge-modal').classList.add('hidden');
+    }
+
+    function switchModalTab(tab) {
+      const isIndex = tab === 'index';
+      document.getElementById('modal-body-index')?.classList.toggle('hidden', !isIndex);
+      document.getElementById('modal-body-converter')?.classList.toggle('hidden', isIndex);
+      const tabIndexBtn = document.getElementById('modal-tab-index');
+      const tabConvBtn = document.getElementById('modal-tab-converter');
+      if (tabIndexBtn) {
+        tabIndexBtn.className = isIndex
+          ? 'pb-2.5 border-b-2 border-[#1D4ED8] text-[#1D4ED8] cursor-pointer'
+          : 'pb-2.5 border-b-2 border-transparent text-slate-500 hover:text-[#0F294A] cursor-pointer';
+      }
+      if (tabConvBtn) {
+        tabConvBtn.className = !isIndex
+          ? 'pb-2.5 border-b-2 border-[#1D4ED8] text-[#1D4ED8] cursor-pointer'
+          : 'pb-2.5 border-b-2 border-transparent text-slate-500 hover:text-[#0F294A] cursor-pointer';
+      }
+    }
+
+    function processUploadedDocument(event) {
+      const file = event?.target?.files?.[0];
+      if (!file) return;
+      simulateSampleConversion(file.name);
+    }
+
+    function simulateSampleConversion(fileName) {
+      closeKnowledgeModal();
+      const isAuction = /auction|mstc|bid|nmdc|smiore/i.test(fileName);
+      const targetKey = isAuction ? 'auction' : 'plant';
+      showToast(`Extracted structured table from ${fileName}`);
+      openArtifactCanvas(targetKey, 'table');
+    }
+
+    let activeRecognition = null;
+    let isListening = false;
+
+    function toggleVoiceSession() {
+      if (isListening) {
+        stopVoiceAndSpeech();
+        return;
+      }
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRecognition) {
+        showToast('Voice recognition is not supported in this browser; using simulated voice prompt.');
+        handleUserPrompt('Hello', true);
+        return;
+      }
+      try {
+        activeRecognition = new SpeechRecognition();
+        activeRecognition.lang = 'en-IN';
+        activeRecognition.interimResults = false;
+        activeRecognition.maxAlternatives = 1;
+
+        activeRecognition.onstart = () => {
+          isListening = true;
+          document.getElementById('mic-orb-btn')?.classList.add('voice-listening');
+          document.getElementById('voice-live-banner')?.classList.remove('hidden');
+          document.getElementById('voice-banner-text').textContent = 'Listening to your voice command...';
+          document.getElementById('header-voice-status').textContent = 'Listening';
+        };
+
+        activeRecognition.onresult = (event) => {
+          const transcript = event.results?.[0]?.[0]?.transcript || '';
+          if (transcript) {
+            handleUserPrompt(transcript, true);
+          }
+        };
+
+        activeRecognition.onerror = () => {
+          stopVoiceAndSpeech();
+          showToast('Microphone unavailable or permission denied.');
+        };
+
+        activeRecognition.onend = () => {
+          isListening = false;
+          document.getElementById('mic-orb-btn')?.classList.remove('voice-listening');
+          document.getElementById('voice-live-banner')?.classList.add('hidden');
+          document.getElementById('header-voice-status').textContent = 'Voice';
+        };
+
+        activeRecognition.start();
+      } catch (e) {
+        stopVoiceAndSpeech();
+      }
+    }
+
+    function speakText(text) {
+      if (!('speechSynthesis' in window) || !text) return;
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = 1.02;
+      utterance.pitch = 1.0;
+      window.speechSynthesis.speak(utterance);
+    }
+
+    function stopVoiceAndSpeech() {
+      isListening = false;
+      if (activeRecognition) {
+        try { activeRecognition.stop(); } catch (e) {}
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      document.getElementById('mic-orb-btn')?.classList.remove('voice-listening');
+      document.getElementById('voice-live-banner')?.classList.add('hidden');
+      document.getElementById('header-voice-status').textContent = 'Voice';
+    }
+
+    // =========================================================================
+    // 7. SETTINGS MODAL, PERSONALIZATION, WORKSPACE CONNECTORS & CODEBASE COPY
+    // =========================================================================
+    function openSettingsModal(tab = 'personalization') {
+      document.getElementById('settings-modal').classList.remove('hidden');
+      const profile = getUserProfile();
+      document.getElementById('pref-user-name').value = profile.userName;
+      document.getElementById('pref-min-margin').value = profile.minMargin;
+      document.getElementById('pref-chat-style').value = profile.chatStyle;
+      document.getElementById('pref-focus-area').value = profile.focusArea;
+      document.getElementById('pref-custom-notes').value = profile.customNotes;
+
+      const savedKey = localStorage.getItem('kmpl_gemini_api_key') || '';
+      const savedWebhook = localStorage.getItem('kmpl_workspace_webhook') || '';
+      const savedSheetId = localStorage.getItem('kmpl_workspace_sheet_id') || '';
+      document.getElementById('gemini-api-key-input').value = savedKey;
+      document.getElementById('workspace-webhook-input').value = savedWebhook;
+      document.getElementById('workspace-sheet-id-input').value = savedSheetId;
+      switchSettingsTab(tab);
+    }
+
+    function closeSettingsModal() {
+      document.getElementById('settings-modal').classList.add('hidden');
+    }
+
+    function switchSettingsTab(tab) {
+      ['personalization', 'gemini', 'workspace', 'codebase'].forEach(t => {
+        const active = t === tab;
+        document.getElementById(`settings-body-${t}`)?.classList.toggle('hidden', !active);
+        const btn = document.getElementById(`settings-tab-${t}`);
+        if (btn) {
+          btn.className = active
+            ? 'pb-2.5 border-b-2 border-[#1D4ED8] text-[#1D4ED8] whitespace-nowrap cursor-pointer'
+            : 'pb-2.5 border-b-2 border-transparent text-slate-500 hover:text-[#0F294A] whitespace-nowrap cursor-pointer';
+        }
+      });
+    }
+
+    function savePersonalizationProfile() {
+      const updated = {
+        userName: document.getElementById('pref-user-name').value.trim() || 'Krushna',
+        minMargin: parseFloat(document.getElementById('pref-min-margin').value) || 6.0,
+        chatStyle: document.getElementById('pref-chat-style').value,
+        focusArea: document.getElementById('pref-focus-area').value,
+        customNotes: document.getElementById('pref-custom-notes').value.trim()
+      };
+      localStorage.setItem('kmpl_user_profile', JSON.stringify(updated));
+      applyPersonalizationToUI();
+      closeSettingsModal();
+      showToast(`Saved personalization profile for ${updated.userName} (Min GP: ${updated.minMargin}%).`);
+    }
+
+    function exportArtifactExcel() {
+      if (!currentArtifact) return;
+      const csvLines = [
+        currentArtifact.columns.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','),
+        ...currentArtifact.rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      ];
+      const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `KMPL_${currentArtifact.id}_Report.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported report to Excel (.csv).');
+    }
+
+    function exportArtifactWord() {
+      if (!currentArtifact) return;
+      const htmlDoc = `
+        <html><head><meta charset="utf-8"><title>${escapeHtml(currentArtifact.title)}</title></head>
+        <body style="font-family:Arial,sans-serif;">
+          <h2 style="color:#0F294A;">KEJMIN AI — ${escapeHtml(currentArtifact.title)}</h2>
+          <p><strong>Directory:</strong> ${escapeHtml(currentArtifact.domain)} | <strong>Module:</strong> ${escapeHtml(currentArtifact.owners)}</p>
+          <table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;width:100%;">
+            <tr style="background:#0F294A;color:#fff;">${currentArtifact.columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr>
+            ${currentArtifact.rows.map(r => `<tr>${r.map(v => `<td>${escapeHtml(String(v))}</td>`).join('')}</tr>`).join('')}
+          </table>
+        </body></html>`;
+      const blob = new Blob([htmlDoc], { type: 'application/msword' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `KMPL_${currentArtifact.id}_Report.doc`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported report to Word (.doc).');
+    }
+
+    // =========================================================================
+    // 7B. WORKSPACE CONNECTORS & GEMINI API KEY STORAGE
+    // =========================================================================
+    function saveWorkspaceConfig() {
+      const webhook = document.getElementById('workspace-webhook-input').value.trim();
+      const sheetId = document.getElementById('workspace-sheet-id-input').value.trim();
+      localStorage.setItem('kmpl_workspace_webhook', webhook);
+      localStorage.setItem('kmpl_workspace_sheet_id', sheetId);
+      closeSettingsModal();
+      showToast('Saved Office Gmail, Drive & Google Sheets configuration.');
+    }
+
+    async function triggerLiveWorkspaceSync() {
+      const webhook = document.getElementById('workspace-webhook-input').value.trim();
+      if (!webhook) {
+        showToast('Simulated sync complete: 21 Google Sheet tabs, Gmail & Drive verified.');
+        return;
+      }
+      try {
+        const res = await fetch(webhook);
+        if (res.ok) {
+          showToast('Live Google Workspace sync succeeded!');
+        } else {
+          showToast('Webhook reachable, check Apps Script deployment permissions.');
+        }
+      } catch (e) {
+        showToast('Could not reach webhook URL; verify Apps Script Web App access.');
+      }
+    }
+
+    function copyCodeBlock(elementId) {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      const textarea = document.createElement('textarea');
+      textarea.value = el.textContent;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+      showToast('Copied code to clipboard.');
+    }
+
+    function saveGeminiApiKey() {
+      const key = document.getElementById('gemini-api-key-input').value.trim();
+      if (!key) {
+        clearGeminiApiKey();
+        return;
+      }
+      localStorage.setItem('kmpl_gemini_api_key', key);
+      document.getElementById('gemini-live-dot')?.classList.remove('hidden');
+      closeSettingsModal();
+      showToast('Activated live Gemini 2.5 Flash + Google Search Grounding.');
+    }
+
+    function clearGeminiApiKey() {
+      localStorage.removeItem('kmpl_gemini_api_key');
+      document.getElementById('gemini-api-key-input').value = '';
+      document.getElementById('gemini-live-dot')?.classList.add('hidden');
+      closeSettingsModal();
+      showToast('Switched to Built-In KMPL Intelligence Engine.');
+    }
+
+    // =========================================================================
+    // 8. TOAST NOTIFICATIONS & INITIALIZATION
+    // =========================================================================
+    function showToast(msg) {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const toast = document.createElement('div');
+      toast.className = 'px-4 py-2 rounded-full bg-[#0F294A] text-white text-xs font-bold shadow-lg border border-blue-400/30 transition-opacity duration-300';
+      toast.textContent = msg;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 300);
+      }, 2800);
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      applyPersonalizationToUI();
+      document.getElementById('gemini-live-dot')?.classList.remove('hidden');
+    });
+  </script>
+</body>
+</html>

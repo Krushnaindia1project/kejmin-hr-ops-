@@ -7,7 +7,6 @@ import zlib from 'node:zlib';
 import dotenv from 'dotenv';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
@@ -18,8 +17,24 @@ import {
   initWhatsAppBridge,
   sendServerWhatsAppMessage,
 } from './server/whatsappBridge.ts';
+import { runAgentCreationTask } from './server/agentService.ts';
+import type {
+  AgentAttachmentInput,
+  AgentCreationMode,
+  AgentHistoryTurn,
+  AgentWorkspaceContext,
+} from './server/agentService.ts';
+import {
+  initShareFileProcessor,
+  processShareFileBuffer,
+  deleteProcessedShareFile,
+  getAllProcessedShareFiles,
+  getProcessedShareFile,
+  getShareFolderKnowledgeContext,
+} from './server/shareFileProcessor.ts';
 
 dotenv.config();
+initShareFileProcessor();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -6582,509 +6597,6 @@ async function startServer() {
     }
   );
 
-  // ===== KEJMIN AI Executive Mail Intelligence (Server-Side Gemini API) =====
-
-  // Free-tier eligible models: prioritize lightweight Flash-Lite first for highest free quota, fallback to Hydrogen
-  const MAIL_AI_MODELS = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
-
-  function getGeminiMailClient(): GoogleGenAI {
-    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-      const err = new Error(
-        'GEMINI_API_KEY is not configured in Settings > Secrets. Please add a valid Gemini API key to activate KEJMIN AI.'
-      ) as Error & { status?: number };
-      err.status = 503;
-      throw err;
-    }
-    return new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-  }
-
-  interface SanitizedMailContextItem {
-    id: string;
-    direction: 'inbound' | 'sent' | 'draft';
-    isDraft: boolean;
-    senderName: string;
-    senderEmail: string;
-    recipient: string;
-    subject: string;
-    receivedAt: string;
-    department: string;
-    urgent: boolean;
-    spam: boolean;
-    refMetric: string;
-    summary: string;
-    actionRequired: string;
-    attachments: string[];
-    rawBody: string;
-  }
-
-  function sanitizeMailContext(rawEmails: unknown): SanitizedMailContextItem[] {
-    if (!Array.isArray(rawEmails)) return [];
-    const parsed: SanitizedMailContextItem[] = [];
-    for (const entry of rawEmails.slice(0, 80)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const e = entry as Record<string, unknown>;
-      const dir =
-        e.direction === 'draft' || e.isDraft === true
-          ? 'draft'
-          : e.direction === 'sent'
-          ? 'sent'
-          : 'inbound';
-      parsed.push({
-        id: String(e.id ?? '').slice(0, 120),
-        direction: dir,
-        isDraft: dir === 'draft',
-        senderName: String(e.senderName ?? e.sender ?? 'Unknown').slice(0, 120),
-        senderEmail: String(e.senderEmail ?? '').slice(0, 120),
-        recipient: String(e.recipient ?? e.to ?? '').slice(0, 120),
-        subject: String(e.subject ?? '(No Subject)').slice(0, 200),
-        receivedAt: String(e.receivedAt ?? '').slice(0, 48),
-        department: String(e.department ?? 'General').slice(0, 32),
-        urgent: Boolean(e.urgent),
-        spam: Boolean(e.spam),
-        refMetric: String(e.refMetric ?? '').slice(0, 72),
-        summary: String(e.summary ?? '').slice(0, 280),
-        actionRequired: String(e.actionRequired ?? '').slice(0, 180),
-        attachments: Array.isArray(e.attachments)
-          ? e.attachments.slice(0, 5).map((a) => String(a).slice(0, 80))
-          : [],
-        rawBody: String(e.rawBody ?? e.bodySnippet ?? '').slice(0, 520),
-      });
-    }
-    // Prioritize non-spam operational/draft mails first to keep token usage lean
-    const nonSpam = parsed.filter((m) => !m.spam);
-    const spamOnly = parsed.filter((m) => m.spam);
-    return [...nonSpam, ...spamOnly].slice(0, 55);
-  }
-
-  function compactMailsForPrompt(emails: SanitizedMailContextItem[]): Record<string, unknown>[] {
-    return emails.map((m) => {
-      const row: Record<string, unknown> = {
-        id: m.id,
-        dir: m.direction,
-        from: m.senderName,
-        subj: m.subject,
-        at: m.receivedAt,
-        dept: m.department,
-      };
-      if (m.recipient) row.to = m.recipient;
-      if (m.urgent) row.urgent = true;
-      if (m.spam) row.spam = true;
-      if (m.refMetric) row.metric = m.refMetric;
-      if (m.summary) row.summary = m.summary;
-      if (m.actionRequired) row.action = m.actionRequired;
-      if (m.attachments.length > 0) row.files = m.attachments;
-      if (m.rawBody && !m.spam) row.body = m.rawBody;
-      return row;
-    });
-  }
-
-  function extractUpstreamGeminiError(err: unknown): { status: number; message: string } {
-    let status = 500;
-    let rawMsg = 'KEJMIN AI service encountered an unexpected error.';
-
-    if (err && typeof err === 'object') {
-      const e = err as { status?: unknown; code?: unknown; message?: unknown };
-      if (typeof e.status === 'number' && e.status >= 400 && e.status < 600) {
-        status = e.status;
-      } else if (typeof e.code === 'number' && e.code >= 400 && e.code < 600) {
-        status = e.code;
-      }
-      if (typeof e.message === 'string' && e.message.trim()) {
-        rawMsg = e.message.trim();
-      }
-    }
-
-    // Parse nested JSON payload embedded in @google/genai ApiError messages
-    let nestedCode: number | undefined;
-    let nestedStatus = '';
-    let nestedMessage = rawMsg;
-    const jsonStart = rawMsg.indexOf('{');
-    if (jsonStart !== -1) {
-      try {
-        const parsed = JSON.parse(rawMsg.slice(jsonStart)) as {
-          error?: { code?: number; message?: string; status?: string };
-        };
-        if (parsed?.error) {
-          if (typeof parsed.error.code === 'number') nestedCode = parsed.error.code;
-          if (typeof parsed.error.status === 'string') nestedStatus = parsed.error.status;
-          if (typeof parsed.error.message === 'string' && parsed.error.message.trim()) {
-            nestedMessage = parsed.error.message.trim();
-          }
-        }
-      } catch {
-        // Keep rawMsg if not valid JSON
-      }
-    }
-
-    const effectiveStatus =
-      nestedCode && nestedCode >= 400 && nestedCode < 600 ? nestedCode : status;
-    const lower = `${nestedStatus} ${nestedMessage}`.toLowerCase();
-
-    if (effectiveStatus === 402 || lower.includes('prepayment credits are depleted')) {
-      return {
-        status: 402,
-        message:
-          'Gemini API prepayment credits are depleted on the current API key (HTTP 402). KEJMIN AI already uses free-tier Gemini models (gemini-3.1-flash-lite / gemini-4-hydrogen) — please switch GEMINI_API_KEY in Settings > Secrets to a free-tier API key or top up credits at https://ai.studio/projects.',
-      };
-    }
-
-    if (effectiveStatus === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
-      return {
-        status: 429,
-        message:
-          'Gemini API quota limit reached (HTTP 429). Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
-      };
-    }
-
-    if (
-      effectiveStatus === 400 ||
-      effectiveStatus === 403 ||
-      lower.includes('api_key_invalid') ||
-      lower.includes('permission_denied')
-    ) {
-      return {
-        status: effectiveStatus === 400 ? 400 : 403,
-        message:
-          'Gemini API key is invalid or lacks permission. Please verify GEMINI_API_KEY in Settings > Secrets.',
-      };
-    }
-
-    return { status: effectiveStatus, message: nestedMessage };
-  }
-
-  function safeParseGeminiJson(rawText: string): Record<string, unknown> {
-    const trimmed = rawText.trim();
-    const cleaned = trimmed
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-    try {
-      return JSON.parse(cleaned) as Record<string, unknown>;
-    } catch {
-      const start = cleaned.indexOf('{');
-      const end = cleaned.lastIndexOf('}');
-      if (start !== -1 && end > start) {
-        return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-      }
-      throw new Error('KEJMIN AI returned a malformed JSON response. Please try again.');
-    }
-  }
-
-  async function generateMailAiWithFallback(params: {
-    ai: GoogleGenAI;
-    contents: string;
-    systemInstruction: string;
-    responseSchema: Record<string, unknown>;
-  }): Promise<string> {
-    let lastError: unknown = null;
-
-    for (const model of MAIL_AI_MODELS) {
-      const maxAttempts = 2;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        try {
-          const response = await params.ai.models.generateContent({
-            model,
-            contents: params.contents,
-            config: {
-              systemInstruction: params.systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: params.responseSchema,
-              ...(model === 'gemini-4-hydrogen'
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : {}),
-            },
-          });
-          const text = (response.text || '').trim();
-          if (text) return text;
-          throw Object.assign(new Error('KEJMIN AI returned an empty response.'), { status: 502 });
-        } catch (err) {
-          lastError = err;
-          const { status } = extractUpstreamGeminiError(err);
-          const isTransient = status === 429 || status >= 500;
-          const shouldTryNextModel = status === 402 || status === 404 || status === 429 || status >= 500;
-
-          if (isTransient && attempt < maxAttempts - 1) {
-            await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-            continue;
-          }
-          if (shouldTryNextModel) {
-            break;
-          }
-          throw err;
-        }
-      }
-    }
-
-    throw lastError ?? new Error('KEJMIN AI request failed across available models.');
-  }
-
-  const VALID_MAIL_DEPARTMENTS = new Set([
-    'Operations',
-    'Dispatch',
-    'Lab/Quality',
-    'Finance',
-    'HR',
-    'General',
-  ]);
-
-  app.post(
-    '/api/mail-ai/ask',
-    requireVerifiedUser,
-    jsonParser,
-    async (req: AuthedRequest, res: Response) => {
-      try {
-        const rawQuestion = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
-        if (!rawQuestion || rawQuestion.length > 12000) {
-          res.status(400).json({
-            error: 'Please enter a question or paste email text (1 to 12,000 characters).',
-          });
-          return;
-        }
-
-        const mode: 'ask' | 'analyze' = req.body?.mode === 'analyze' ? 'analyze' : 'ask';
-        const dateStr =
-          typeof req.body?.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.dateStr.trim())
-            ? req.body.dateStr.trim()
-            : '';
-        const emails = sanitizeMailContext(req.body?.emails);
-        const ai = getGeminiMailClient();
-
-        const isAnalyze = mode === 'analyze';
-        const compactEmails = compactMailsForPrompt(emails);
-
-        const systemInstruction = [
-          'You are KEJMIN AI, the executive operational intelligence assistant for KEJ Minerals Private Limited (KMPL).',
-          'Group operational updates across Operations, Dispatch, Lab/Quality, Finance, HR, and General.',
-          'Finance emails (tax invoices, Tally backups, HDFC/RTGS/UTR advices, PO ledgers) are critical and never treated as noise.',
-          'Strictly ignore OTPs, automated login alerts, and unsolicited vendor promotions unless the user specifically asks about Junk/Spam.',
-          'Ground every figure, MT tonnage, vehicle count, invoice number, lot number, and sender strictly in the provided email context or pasted text.',
-          'Never invent or fabricate company emails, figures, or senders.',
-          'If no emails are present for the selected IST date in Ask mode and the user is asking about logged updates, clearly state that no company emails have been logged for that date so far.',
-        ].join(' ');
-
-        const userPrompt = isAnalyze
-          ? [
-              `MODE: Analyze Pasted Email / Operational Text (IST Date context: ${dateStr || 'N/A'})`,
-              'Analyze the pasted text below, classify its KMPL department (Operations | Dispatch | Lab/Quality | Finance | HR | General), extract key reference metric (MT tonnage, Invoice No, Lot No, etc.), determine urgency, state concrete actionRequired, summarize concisely, and cross-check if it relates to any indexed mails below.',
-              '',
-              '--- PASTED TEXT ---',
-              rawQuestion,
-              '',
-              `--- INDEXED MAILS FOR ${dateStr || 'SELECTED DATE'} (${compactEmails.length}) ---`,
-              JSON.stringify(
-                compactEmails.map(({ body: _omitBody, ...meta }) => meta)
-              ),
-            ].join('\n')
-          : [
-              `MODE: Executive Question / Draft Request Across Indexed KMPL Mails (IST Date: ${dateStr || 'Today'})`,
-              `USER REQUEST: ${rawQuestion}`,
-              '',
-              `INDEXED MAILS (${compactEmails.length} records):`,
-              compactEmails.length > 0
-                ? JSON.stringify(compactEmails)
-                : '[] (No company emails have been logged in RTDB for this date so far.)',
-            ].join('\n');
-
-        const rawJsonText = await generateMailAiWithFallback({
-          ai,
-          contents: userPrompt,
-          systemInstruction,
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: {
-                type: Type.STRING,
-                description: 'Short crisp title for the intelligence card',
-              },
-              answer: {
-                type: Type.STRING,
-                description: 'Clear, direct executive answer grounded in the emails or pasted text',
-              },
-              highlights: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Key facts, MT tonnages, invoice numbers, or department findings',
-              },
-              actionItems: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Concrete follow-up actions required by management or HODs',
-              },
-              matchedIds: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Exact id strings of emails from INDEXED MAILS referenced in this answer',
-              },
-              extracted: {
-                type: Type.OBJECT,
-                description: 'Structured extraction when analyzing pasted email/text',
-                properties: {
-                  department: {
-                    type: Type.STRING,
-                    description: 'One of: Operations, Dispatch, Lab/Quality, Finance, HR, General',
-                  },
-                  refMetric: {
-                    type: Type.STRING,
-                    description: 'Short metric or reference badge like 637.79 MT or Inv 26-27/0523',
-                  },
-                  urgent: {
-                    type: Type.BOOLEAN,
-                    description: 'True if immediate management/HOD decision or urgency applies',
-                  },
-                  actionRequired: {
-                    type: Type.STRING,
-                    description: 'Concise next action required',
-                  },
-                  summary: {
-                    type: Type.STRING,
-                    description: 'One-to-two sentence executive summary of the pasted text',
-                  },
-                },
-              },
-            },
-            required: ['title', 'answer', 'highlights', 'actionItems', 'matchedIds'],
-          },
-        });
-
-        const parsed = safeParseGeminiJson(rawJsonText);
-        const validEmailIds = new Set(emails.map((e) => e.id));
-        const matchedIds = Array.isArray(parsed.matchedIds)
-          ? parsed.matchedIds.map((x) => String(x)).filter((id) => validEmailIds.has(id))
-          : [];
-
-        const rawExtracted =
-          parsed.extracted && typeof parsed.extracted === 'object'
-            ? (parsed.extracted as Record<string, unknown>)
-            : null;
-        const extractedDept = rawExtracted ? String(rawExtracted.department ?? 'General') : 'General';
-
-        res.json({
-          title: String(parsed.title || (isAnalyze ? 'KEJMIN AI Extraction' : 'KEJMIN AI Intelligence')),
-          answer: String(parsed.answer || ''),
-          highlights: Array.isArray(parsed.highlights)
-            ? parsed.highlights.map((x) => String(x)).slice(0, 10)
-            : [],
-          actionItems: Array.isArray(parsed.actionItems)
-            ? parsed.actionItems.map((x) => String(x)).slice(0, 10)
-            : [],
-          matchedIds,
-          ...(isAnalyze && rawExtracted
-            ? {
-                extracted: {
-                  department: VALID_MAIL_DEPARTMENTS.has(extractedDept) ? extractedDept : 'General',
-                  refMetric: String(rawExtracted.refMetric || 'Update Analyzed').slice(0, 60),
-                  urgent: Boolean(rawExtracted.urgent),
-                  actionRequired: String(rawExtracted.actionRequired || 'Review update').slice(0, 180),
-                  summary: String(rawExtracted.summary || parsed.answer || '').slice(0, 350),
-                },
-              }
-            : {}),
-        });
-      } catch (err: unknown) {
-        const { status, message } = extractUpstreamGeminiError(err);
-        res.status(status).json({ error: message, code: status });
-      }
-    }
-  );
-
-  app.post(
-    '/api/mail-ai/brief',
-    requireVerifiedUser,
-    jsonParser,
-    async (req: AuthedRequest, res: Response) => {
-      try {
-        const dateStr =
-          typeof req.body?.dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.dateStr.trim())
-            ? req.body.dateStr.trim()
-            : 'Today';
-        const emails = sanitizeMailContext(req.body?.emails).filter((m) => !m.spam && !m.isDraft);
-        if (emails.length === 0) {
-          res.status(400).json({ error: `No non-spam company emails exist for ${dateStr} to synthesize.` });
-          return;
-        }
-
-        const ai = getGeminiMailClient();
-        const compactEmails = compactMailsForPrompt(emails);
-        const prompt = [
-          `Compile an MD & Senior Management Quick Peek Executive Briefing for KEJ Minerals Private Limited (KMPL) for IST Date: ${dateStr}.`,
-          'Exclude login alerts/OTP/promo noise. Group insights accurately into Urgent Management Decisions, Dispatch/Mines/Deals, and Finance/Banking Updates.',
-          'Also provide a crisp WhatsApp/Teams-ready executiveShareText summary.',
-          '',
-          'COMPANY EMAILS:',
-          JSON.stringify(compactEmails),
-        ].join('\n');
-
-        const rawJsonText = await generateMailAiWithFallback({
-          ai,
-          contents: prompt,
-          systemInstruction:
-            'You are the Executive Briefing AI for KEJ Minerals Private Limited (KMPL). Produce crisp, strictly fact-grounded management summaries in IST.',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              headline: { type: Type.STRING },
-              urgentDecisions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    department: { type: Type.STRING },
-                    action: { type: Type.STRING },
-                    source: { type: Type.STRING },
-                    metric: { type: Type.STRING },
-                  },
-                  required: ['department', 'action', 'source', 'metric'],
-                },
-              },
-              dispatchAndDeals: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    sender: { type: Type.STRING },
-                    metric: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                  },
-                  required: ['sender', 'metric', 'summary'],
-                },
-              },
-              financeUpdates: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    sender: { type: Type.STRING },
-                    metric: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                  },
-                  required: ['sender', 'metric', 'summary'],
-                },
-              },
-              executiveShareText: { type: Type.STRING },
-            },
-            required: [
-              'headline',
-              'urgentDecisions',
-              'dispatchAndDeals',
-              'financeUpdates',
-              'executiveShareText',
-            ],
-          },
-        });
-
-        const parsed = safeParseGeminiJson(rawJsonText);
-        res.json(parsed);
-      } catch (err: unknown) {
-        const { status, message } = extractUpstreamGeminiError(err);
-        res.status(status).json({ error: message, code: status });
-      }
-    }
-  );
-
   const SHARE_TICKET_TTL_MS = 120_000;
   const MAX_SHARE_TICKETS = 500;
   const SAFE_TICKET_RE = /^[a-f0-9]{32}$/;
@@ -7281,6 +6793,219 @@ async function startServer() {
     }
   });
 
+  // ===== Automatic Share Folder AI Document Processor & Knowledge Engine =====
+  const shareProcessJsonParser = express.json({ limit: '35mb' });
+
+  app.post(
+    '/api/share/process-file',
+    shareProcessJsonParser,
+    requireVerifiedUser,
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          fileId?: unknown;
+          fileName?: unknown;
+          folderId?: unknown;
+          folderName?: unknown;
+          mimeType?: unknown;
+          sizeBytes?: unknown;
+          storagePath?: unknown;
+          downloadUrl?: unknown;
+          base64Content?: unknown;
+        };
+
+        const fileId = typeof body.fileId === 'string' ? body.fileId.trim() : '';
+        const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
+        if (!fileId || !fileName) {
+          res.status(400).json({ error: 'fileId and fileName are required.' });
+          return;
+        }
+
+        const folderId = typeof body.folderId === 'string' ? body.folderId.trim() : '';
+        const folderName = typeof body.folderName === 'string' ? body.folderName.trim() : 'Root';
+        const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : '';
+        const sizeBytes = typeof body.sizeBytes === 'number' ? body.sizeBytes : 0;
+        const storagePath = typeof body.storagePath === 'string' ? body.storagePath.trim() : '';
+        const downloadUrl = typeof body.downloadUrl === 'string' ? body.downloadUrl.trim() : '';
+        const base64Content = typeof body.base64Content === 'string' ? body.base64Content.trim() : '';
+
+        let buf: Buffer | null = null;
+
+        if (base64Content) {
+          try {
+            const cleanB64 = base64Content.replace(/^data:[^;]+;base64,/, '');
+            buf = Buffer.from(cleanB64, 'base64');
+          } catch (b64Err) {
+            console.warn('[Server] Failed to decode base64Content:', b64Err);
+          }
+        }
+
+        if (!buf && downloadUrl) {
+          try {
+            const dlRes = await fetch(downloadUrl);
+            if (dlRes.ok) {
+              const arrayBuf = await dlRes.arrayBuffer();
+              buf = Buffer.from(arrayBuf);
+            } else {
+              console.warn(`[Server] Could not fetch downloadUrl for ${fileName} (HTTP ${dlRes.status})`);
+            }
+          } catch (dlErr) {
+            console.warn(`[Server] Error fetching downloadUrl for ${fileName}:`, dlErr);
+          }
+        }
+
+        if (!buf) {
+          buf = Buffer.from(`File ${fileName} (${mimeType || 'unknown'})`);
+        }
+
+        const processed = await processShareFileBuffer({
+          fileId,
+          fileName,
+          folderId,
+          folderName,
+          mimeType,
+          sizeBytes: sizeBytes || buf.length,
+          storagePath,
+          downloadUrl,
+          uploadedBy: req.fbUser?.displayName || req.fbUser?.email || 'User',
+          buffer: buf,
+        });
+
+        res.json({ ok: true, processed });
+      } catch (err: unknown) {
+        console.error('[Server] /api/share/process-file error:', err);
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to process file for AI.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/share/processed-file/:fileId',
+    requireVerifiedUser,
+    (req: AuthedRequest, res: Response) => {
+      try {
+        const fileId = typeof req.params.fileId === 'string' ? req.params.fileId.trim() : '';
+        if (!fileId) {
+          res.status(400).json({ error: 'fileId is required.' });
+          return;
+        }
+
+        const deleted = deleteProcessedShareFile(fileId);
+        res.json({ ok: true, fileId, existed: deleted });
+      } catch (err: unknown) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to delete processed file.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/share/processed-files',
+    requireVerifiedUser,
+    (_req: AuthedRequest, res: Response) => {
+      try {
+        const files = getAllProcessedShareFiles();
+        res.json({
+          ok: true,
+          count: files.length,
+          files: files.map((f) => ({
+            fileId: f.fileId,
+            fileName: f.fileName,
+            folderId: f.folderId,
+            folderName: f.folderName,
+            fileType: f.fileType,
+            sizeBytes: f.sizeBytes,
+            summary: f.summary,
+            status: f.status,
+            processedAt: f.processedAt,
+            hasTables: Boolean(f.tables && f.tables.length > 0),
+          })),
+        });
+      } catch (err: unknown) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to list processed files.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/share/sync-all',
+    shareProcessJsonParser,
+    requireVerifiedUser,
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          files?: Array<{
+            fileId: string;
+            fileName: string;
+            folderId?: string;
+            folderName?: string;
+            mimeType?: string;
+            sizeBytes?: number;
+            storagePath?: string;
+            downloadUrl?: string;
+          }>;
+        };
+
+        const activeFiles = Array.isArray(body.files) ? body.files : [];
+        const activeIds = new Set(activeFiles.map((f) => f.fileId).filter(Boolean));
+
+        const existing = getAllProcessedShareFiles();
+        let purgedCount = 0;
+        for (const item of existing) {
+          if (!activeIds.has(item.fileId)) {
+            deleteProcessedShareFile(item.fileId);
+            purgedCount++;
+          }
+        }
+
+        const missing = activeFiles.filter((f) => !getProcessedShareFile(f.fileId));
+        let newlyProcessedCount = 0;
+
+        for (const item of missing.slice(0, 5)) {
+          if (item.downloadUrl) {
+            try {
+              const dlRes = await fetch(item.downloadUrl);
+              if (dlRes.ok) {
+                const arrayBuf = await dlRes.arrayBuffer();
+                await processShareFileBuffer({
+                  fileId: item.fileId,
+                  fileName: item.fileName,
+                  folderId: item.folderId,
+                  folderName: item.folderName,
+                  mimeType: item.mimeType,
+                  sizeBytes: item.sizeBytes,
+                  storagePath: item.storagePath,
+                  downloadUrl: item.downloadUrl,
+                  buffer: Buffer.from(arrayBuf),
+                });
+                newlyProcessedCount++;
+              }
+            } catch (err) {
+              console.warn(`[Server] Sync error processing ${item.fileName}:`, err);
+            }
+          }
+        }
+
+        res.json({
+          ok: true,
+          totalActive: activeFiles.length,
+          purged: purgedCount,
+          newlyProcessed: newlyProcessedCount,
+          totalReady: getAllProcessedShareFiles().length,
+        });
+      } catch (err: unknown) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Sync failed.',
+        });
+      }
+    }
+  );
+
   // ===== Built-in Native WebSocket WhatsApp Bridge (Instant QR + Persistent Session) =====
   initWhatsAppBridge();
 
@@ -7351,6 +7076,133 @@ async function startServer() {
     }
   );
 
+  const agentJsonParser = express.json({ limit: '10mb' });
+  app.post(
+    '/api/agent/run',
+    agentJsonParser,
+    requireVerifiedUser,
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          prompt?: unknown;
+          mode?: unknown;
+          history?: unknown;
+          context?: unknown;
+          attachments?: unknown;
+        };
+
+        const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+        const rawMode = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : 'auto';
+        const validModes: AgentCreationMode[] = ['auto', 'document', 'chart', 'table', 'checklist', 'image', 'web_image', 'stitch'];
+        const mode: AgentCreationMode = validModes.includes(rawMode as AgentCreationMode)
+          ? (rawMode as AgentCreationMode)
+          : 'auto';
+
+        const history = Array.isArray(body.history) ? (body.history as AgentHistoryTurn[]) : [];
+        const rawCtx =
+          body.context && typeof body.context === 'object'
+            ? (body.context as Record<string, unknown>)
+            : {};
+
+        const serverStatusLines: string[] = [];
+        if (companyDriveSession) {
+          serverStatusLines.push(
+            `Google Drive Integration: Connected (${companyDriveSession.connectedByEmail || 'Company Account'}, Pending Vault Queue: ${vaultMeta.pendingQueue.length})`
+          );
+        }
+        if (companyMailSession || companyMailAppPassword) {
+          const mailAcct =
+            companyMailSession?.accountEmail || companyMailAppPassword?.email || 'Configured';
+          serverStatusLines.push(
+            `Official Mail Integration: Connected (${mailAcct}, Drafts Vault: ${mailDraftsVault.length}, Sent Vault: ${mailSentVault.length})`
+          );
+          if (mailSentVault.length > 0) {
+            const recentSent = mailSentVault
+              .slice(0, 10)
+              .map((m) => `  - Sent to ${m.recipient || m.to || 'recipient'}: "${m.subject}" (${m.receivedAt})`);
+            serverStatusLines.push('Recent Official Sent Emails:', ...recentSent);
+          }
+          if (mailDraftsVault.length > 0) {
+            const recentDrafts = mailDraftsVault
+              .slice(0, 8)
+              .map((d) => `  - Draft for ${d.recipient || d.to || 'recipient'}: "${d.subject}"`);
+            serverStatusLines.push('Official Mail Drafts:', ...recentDrafts);
+          }
+        }
+
+        const clientFullContext =
+          typeof rawCtx.fullAppContext === 'string' ? rawCtx.fullAppContext.slice(0, 76000) : '';
+        const shareKnowledgeBlock = getShareFolderKnowledgeContext();
+        const mergedFullContext = [
+          clientFullContext,
+          ...(serverStatusLines.length > 0
+            ? ['', '[SERVER INTEGRATIONS & MAIL VAULT]', ...serverStatusLines]
+            : []),
+          ...(shareKnowledgeBlock ? ['', shareKnowledgeBlock] : []),
+        ]
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 100000);
+
+        const context: AgentWorkspaceContext = {
+          userName: typeof rawCtx.userName === 'string' ? rawCtx.userName.slice(0, 80) : 'Staff',
+          userRole: typeof rawCtx.userRole === 'string' ? rawCtx.userRole.slice(0, 60) : 'Member',
+          userBranch: typeof rawCtx.userBranch === 'string' ? rawCtx.userBranch.slice(0, 60) : '',
+          userLocation: typeof rawCtx.userLocation === 'string' ? rawCtx.userLocation.slice(0, 60) : '',
+          ...(typeof rawCtx.localDate === 'string'
+            ? { localDate: rawCtx.localDate.slice(0, 32) }
+            : {}),
+          ...(typeof rawCtx.localTime === 'string'
+            ? { localTime: rawCtx.localTime.slice(0, 40) }
+            : {}),
+          summaryLines: Array.isArray(rawCtx.summaryLines)
+            ? rawCtx.summaryLines
+                .filter((x): x is string => typeof x === 'string')
+                .map((x) => x.slice(0, 400))
+                .slice(0, 40)
+            : [],
+          ...(mergedFullContext ? { fullAppContext: mergedFullContext } : {}),
+        };
+
+        const attachments: AgentAttachmentInput[] = Array.isArray(body.attachments)
+          ? body.attachments
+              .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+              .slice(0, 6)
+              .map((a) => ({
+                name: typeof a.name === 'string' ? a.name.slice(0, 140) : 'file',
+                mimeType:
+                  typeof a.mimeType === 'string'
+                    ? a.mimeType.slice(0, 100)
+                    : 'application/octet-stream',
+                ...(typeof a.textContent === 'string'
+                  ? { textContent: a.textContent.slice(0, 30000) }
+                  : {}),
+                ...(typeof a.base64Data === 'string'
+                  ? { base64Data: a.base64Data.slice(0, 6_000_000) }
+                  : {}),
+              }))
+          : [];
+
+        const result = await runAgentCreationTask({
+          prompt,
+          mode,
+          history,
+          context,
+          attachments,
+        });
+
+        res.json({ ok: true, result });
+      } catch (err: unknown) {
+        const status =
+          typeof (err as { httpStatus?: number })?.httpStatus === 'number'
+            ? (err as { httpStatus: number }).httpStatus
+            : 500;
+        const message = err instanceof Error ? err.message : 'Unable to process Agent request.';
+        res.status(status).json({ ok: false, error: message });
+      }
+    }
+  );
+
   // Ensure /api/* never falls through to Vite or index.html (always returns JSON)
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -7373,7 +7225,35 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
+      plugins: [
+        {
+          name: 'disable-vite-client-ws-when-hmr-off',
+          enforce: 'post',
+          transform(code, id) {
+            const cleanId = id.split('?')[0].replace(/\\/g, '/');
+            if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
+              const startMarker = 'const transport = normalizeModuleRunnerTransport(';
+              const endMarker = 'let willUnload = false;';
+              const startIdx = code.indexOf(startMarker);
+              const endIdx = code.indexOf(endMarker, startIdx);
+              if (startIdx !== -1 && endIdx !== -1) {
+                return {
+                  code:
+                    code.slice(0, startIdx) +
+                    'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });\n' +
+                    code.slice(endIdx),
+                  map: null,
+                };
+              }
+            }
+          },
+        },
+      ],
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -7384,8 +7264,15 @@ async function startServer() {
         maxAge: '1y',
         immutable: true,
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('.html')) {
+          if (
+            filePath.endsWith('.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('.webmanifest')
+          ) {
             res.setHeader('Cache-Control', 'no-cache');
+          }
+          if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
           }
         },
       })
@@ -7396,7 +7283,7 @@ async function startServer() {
     });
   }
 
-  const PORT = 3000;
+  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`KEJMIN OPS server running on http://0.0.0.0:${PORT}`);
   });

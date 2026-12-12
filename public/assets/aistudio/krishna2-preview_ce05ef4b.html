@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Krishna 2.0</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* ===== Entrance ===== */
+    aside     { animation: left .6s both; }
+    main      { animation: rise .6s both; }
+    h1        { animation: rise .7s .2s both, shine 6s linear infinite; }
+    h1 + p    { animation: rise .7s .4s both; }
+    .composer { animation: rise .6s .5s both; transition: box-shadow .3s, border-color .3s; }
+
+    /* ===== Greeting shimmer ===== */
+    h1 {
+      background: linear-gradient(90deg,#2563eb,#06b6d4,#7c3aed,#2563eb);
+      background-size: 300%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    /* ===== Hover, click, typing ===== */
+    button        { transition: .2s; }
+    button:hover  { transform: translateY(-2px); }
+    button:active { transform: scale(.94); }
+    aside button:hover { transform: translateX(5px); }
+    #up:hover     { transform: rotate(90deg); }
+    .composer:focus-within {
+      border-color: #2563eb;
+      box-shadow: 0 0 0 4px #2563eb22, 0 10px 28px #2563eb22;
+    }
+
+    /* ===== Messages and typing dots ===== */
+    .msg:last-child { animation: rise .4s both; }
+    .dots i { display:inline-block; width:8px; height:8px; margin:0 3px; border-radius:50%;
+              background:#2563eb; animation: hop .6s infinite alternate; }
+    .dots i:nth-child(2) { animation-delay: .2s; }
+    .dots i:nth-child(3) { animation-delay: .4s; }
+
+    /* ===== Live mode (needs class "live" on body) ===== */
+    body.live #liveBtn { animation: pulse 1.2s infinite; }
+    #live i { display:inline-block; width:4px; height:20px; border-radius:4px;
+              background:#2563eb; animation: wave .5s infinite alternate; }
+    #live i:nth-child(2) { animation-delay: .15s; }
+    #live i:nth-child(3) { animation-delay: .3s; }
+
+    /* ===== Keyframes ===== */
+    @keyframes rise  { from { opacity:0; transform:translateY(18px); } }
+    @keyframes left  { from { opacity:0; transform:translateX(-40px); } }
+    @keyframes shine { to   { background-position:300%; } }
+    @keyframes hop   { to   { transform:translateY(-6px); } }
+    @keyframes wave  { from { transform:scaleY(.3); } }
+    @keyframes pulse { from { box-shadow:0 0 0 0 #2563eb99; } to { box-shadow:0 0 0 12px #2563eb00; } }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { animation:none !important; transition:none !important; }
+    }
+  </style>
+</head>
+<body class="bg-[#F8FAFC] text-[#1F1F1F] antialiased m-0 p-0">
+  <div class="max-w-7xl mx-auto p-3 sm:p-4">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+
+      <!-- Clean Minimal Light Sidebar -->
+      <aside class="lg:col-span-3 bg-[#F0F4F9] border border-slate-200 rounded-3xl p-3.5 space-y-4">
+        <div class="flex items-center justify-between px-1">
+          <span class="text-xs font-semibold text-slate-600">KEJMIN OPS</span>
+        </div>
+
+        <button onclick="resetChat()" class="w-full flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-[#DDE3EA] hover:bg-[#D0D7E0] text-slate-900 text-xs font-semibold">
+          <span>+</span>
+          <span>New chat</span>
+        </button>
+
+        <div class="space-y-1 pt-1">
+          <div class="px-3 pb-1 text-xs font-medium text-slate-500">Recent</div>
+          <button onclick="sendQuick('Show monthly dispatch chart')" class="w-full text-left px-3 py-2 rounded-full text-xs text-slate-700 hover:bg-slate-200/70 truncate">
+            Daily dispatch summary
+          </button>
+          <button onclick="sendQuick('Convert weighbridge slip to Excel')" class="w-full text-left px-3 py-2 rounded-full text-xs text-slate-700 hover:bg-slate-200/70 truncate">
+            Weighbridge slip conversion
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Light Conversational Canvas -->
+      <main class="lg:col-span-9 bg-white border border-slate-200 rounded-3xl flex flex-col overflow-hidden shadow-xs">
+        <!-- Minimal Header -->
+        <header class="px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100">
+          <button onclick="toggleView('chat')" class="text-base font-semibold tracking-tight text-slate-900">Krishna 2.0</button>
+
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <select id="voiceSelect" onchange="updateVoice(this.value)" class="px-3 py-1.5 rounded-full border border-slate-200 bg-[#F0F4F9] text-slate-800 font-medium">
+              <option value="Female • Soft">Female • Soft</option>
+              <option value="Female • Hard">Female • Hard</option>
+              <option value="Male • Soft">Male • Soft</option>
+              <option value="Male • Hard">Male • Hard</option>
+            </select>
+            <button id="liveBtn" onclick="toggleLiveInline()" class="px-4 py-1.5 rounded-full bg-blue-600 text-white font-semibold hover:bg-blue-700">
+              Live
+            </button>
+          </div>
+        </header>
+
+        <!-- Inline Live Strip (No Popup) -->
+        <div id="liveBanner" class="hidden border-b border-emerald-200 bg-emerald-50/80 px-5 py-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2.5">
+              <div id="live" class="inline-flex items-center gap-1"><i></i><i></i><i></i></div>
+              <span id="liveStatusText" class="font-semibold text-emerald-900">Live — Speak or Type Below</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button onclick="simulateLiveSpeak()" class="px-3 py-1 rounded-full border border-emerald-300 bg-white text-emerald-800 font-medium hover:bg-emerald-100">
+                Test Speak
+              </button>
+              <button onclick="toggleLiveMute()" id="btnLiveMute" class="px-3 py-1 rounded-full border border-emerald-300 bg-white text-emerald-800 font-medium hover:bg-emerald-100">
+                Mute
+              </button>
+              <button onclick="toggleLiveInline()" class="px-3 py-1 rounded-full bg-rose-600 text-white font-semibold hover:bg-rose-700">
+                End Live
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chat View -->
+        <div id="chatView" class="p-5 space-y-4">
+          <div id="chatBody" class="space-y-4 min-h-[220px] flex flex-col justify-center"></div>
+
+          <!-- Simple + Upload Menu (pops right above +) -->
+          <div id="plusMenu" class="hidden w-56 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-lg text-xs">
+            <button onclick="triggerUpload('file')" class="w-full text-left px-3 py-2 rounded-xl hover:bg-[#F0F4F9] text-slate-800 font-medium">
+              Upload any file
+            </button>
+            <button onclick="triggerUpload('folder')" class="w-full text-left px-3 py-2 rounded-xl hover:bg-[#F0F4F9] text-slate-800 font-medium">
+              Upload folder (Auto-Train)
+            </button>
+            <button onclick="toggleView('share_folder')" class="w-full text-left px-3 py-2 rounded-xl hover:bg-[#F0F4F9] text-slate-800 font-medium">
+              Drive / Sheets Sync
+            </button>
+          </div>
+
+          <input id="hiddenFile" type="file" multiple class="hidden" onchange="handleFilesSelected(this.files, false)" />
+          <input id="hiddenFolder" type="file" webkitdirectory multiple class="hidden" onchange="handleFilesSelected(this.files, true)" />
+
+          <div id="uploadNotice" class="hidden rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs text-emerald-800"></div>
+
+          <!-- Ultra-Simple Pill Composer: just + , Ask Krishna 2.0 , and Send / Live -->
+          <div class="composer rounded-3xl border border-slate-200 bg-[#F0F4F9] px-3 py-2.5 space-y-2">
+            <input id="promptInput" onkeydown="if(event.key==='Enter') sendCustomPrompt()" type="text" placeholder="Ask Krishna 2.0" class="w-full bg-transparent px-2 py-1 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none" />
+            <div class="flex items-center justify-between text-xs">
+              <button id="up" onclick="togglePlusMenu()" class="w-8 h-8 rounded-full flex items-center justify-center text-lg font-medium text-slate-700 hover:bg-slate-200/70" title="Upload file or folder">
+                +
+              </button>
+              <div class="flex items-center gap-1.5">
+                <button onclick="simulateLiveSpeak()" class="px-3 py-1.5 rounded-full text-slate-700 hover:bg-slate-200/70 font-medium">
+                  Mic
+                </button>
+                <button onclick="sendCustomPrompt()" class="px-4 py-1.5 rounded-full bg-blue-600 text-white font-semibold hover:bg-blue-700">
+                  Send
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Share Folder / Drive / Sheets View -->
+        <div id="shareView" class="hidden p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-semibold text-slate-900">Share Folder &amp; Sync</h2>
+            <button onclick="toggleView('chat')" class="px-3 py-1.5 rounded-full border border-slate-200 bg-white text-xs font-medium text-slate-700">Back</button>
+          </div>
+          <div class="flex flex-wrap gap-2 text-xs">
+            <button onclick="triggerUpload('folder')" class="px-4 py-2 rounded-full bg-blue-600 text-white font-semibold">Upload Folder</button>
+            <button onclick="simulateConnector('Drive')" class="px-4 py-2 rounded-full border border-slate-200 bg-[#F0F4F9] text-slate-700 font-medium">Sync Drive</button>
+            <button onclick="simulateConnector('Sheets')" class="px-4 py-2 rounded-full border border-slate-200 bg-[#F0F4F9] text-slate-700 font-medium">Sync Sheets</button>
+          </div>
+          <div id="trainingFeed" class="space-y-2 text-xs"></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    let currentVoiceLabel = 'Female • Soft';
+    let hasChatStarted = false;
+    let isLive = false;
+    let micMuted = false;
+
+    function updateVoice(val) {
+      currentVoiceLabel = val;
+    }
+
+    function togglePlusMenu() {
+      document.getElementById('plusMenu').classList.toggle('hidden');
+    }
+
+    function triggerUpload(kind) {
+      document.getElementById('plusMenu').classList.add('hidden');
+      if (kind === 'folder') {
+        document.getElementById('hiddenFolder').click();
+      } else {
+        document.getElementById('hiddenFile').click();
+      }
+    }
+
+    function handleFilesSelected(files, isFolder) {
+      if (!files || !files.length) return;
+      const notice = document.getElementById('uploadNotice');
+      notice.classList.remove('hidden');
+      notice.textContent = isFolder || files.length > 1
+        ? `Uploaded ${files.length} files to Firebase Share Folder — auto-training started.`
+        : `Attached: ${files[0].name}`;
+    }
+
+    function toggleLiveInline() {
+      isLive = !isLive;
+      micMuted = false;
+      document.body.classList.toggle('live', isLive);
+      toggleView('chat');
+      document.getElementById('liveBanner').classList.toggle('hidden', !isLive);
+      const topBtn = document.getElementById('liveBtn');
+      const inp = document.getElementById('promptInput');
+
+      if (isLive) {
+        topBtn.textContent = 'Live On';
+        topBtn.className = 'px-4 py-1.5 rounded-full bg-emerald-600 text-white font-semibold hover:bg-emerald-700';
+        inp.placeholder = 'Live — Speak or type...';
+        document.getElementById('btnLiveMute').textContent = 'Mute';
+        document.getElementById('liveStatusText').textContent = 'Live — Speak or Type Below';
+      } else {
+        topBtn.textContent = 'Live';
+        topBtn.className = 'px-4 py-1.5 rounded-full bg-blue-600 text-white font-semibold hover:bg-blue-700';
+        inp.placeholder = 'Ask Krishna 2.0';
+      }
+    }
+
+    function toggleLiveMute() {
+      micMuted = !micMuted;
+      document.getElementById('btnLiveMute').textContent = micMuted ? 'Unmute' : 'Mute';
+      document.getElementById('liveStatusText').textContent = micMuted
+        ? 'Live (Mic Muted — Chat Mode)'
+        : 'Live — Speak or Type Below';
+    }
+
+    function toggleView(v) {
+      document.getElementById('plusMenu').classList.add('hidden');
+      document.getElementById('chatView').classList.toggle('hidden', v !== 'chat');
+      document.getElementById('shareView').classList.toggle('hidden', v !== 'share_folder');
+    }
+
+    function resetChat() {
+      hasChatStarted = false;
+      toggleView('chat');
+      const body = document.getElementById('chatBody');
+      body.className = 'space-y-4 min-h-[220px] flex flex-col justify-center';
+      body.innerHTML = `
+        <div class="py-4">
+          <h1 class="text-2xl sm:text-3xl font-semibold">Hello, Kejminerals Ops</h1>
+          <p class="text-lg text-slate-400 mt-1">How can Krishna 2.0 help you today?</p>
+        </div>
+      `;
+    }
+
+    function appendTurn(userPrompt, aiHtml) {
+      toggleView('chat');
+      const body = document.getElementById('chatBody');
+      if (!hasChatStarted) {
+        body.className = 'space-y-4 min-h-[220px]';
+        body.innerHTML = '';
+        hasChatStarted = true;
+      }
+
+      const userTurn = document.createElement('div');
+      userTurn.className = 'msg flex justify-end';
+      userTurn.innerHTML = `<div class="max-w-xl rounded-3xl px-4 py-2.5 text-xs bg-[#E9EEF6] text-slate-900 font-medium">${userPrompt}</div>`;
+      body.appendChild(userTurn);
+
+      const typingTurn = document.createElement('div');
+      typingTurn.className = 'msg flex items-start gap-3';
+      typingTurn.innerHTML = `
+        <div class="w-7 h-7 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0">K2</div>
+        <div class="dots py-2"><i></i><i></i><i></i></div>
+      `;
+      body.appendChild(typingTurn);
+      typingTurn.scrollIntoView({ behavior: 'smooth', block: 'end' });
+
+      setTimeout(() => {
+        typingTurn.innerHTML = `
+          <div class="w-7 h-7 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0">K2</div>
+          <div class="flex-1 space-y-2 text-xs leading-relaxed text-slate-800">${aiHtml}</div>
+        `;
+        typingTurn.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      }, 360);
+    }
+
+    const assistantTasks = [];
+
+    function buildSmartAnswer(q) {
+      const low = q.trim().toLowerCase();
+      if (/^(hi|hello|hey|namaste|hii|helo|good morning|good evening|good afternoon)[!.?]*$/.test(low)) {
+        return `<p>Hi! How can I help you today?</p>`;
+      }
+      if (low.includes('how are you')) {
+        return `<p>Doing great! Ready whenever you are.</p>`;
+      }
+      if (/^(thanks|thank you|ok|okay|cool|nice)[!.?]*$/.test(low)) {
+        return `<p>Anytime! Let me know if you need anything else.</p>`;
+      }
+      if (low.startsWith('remind me') || low.startsWith('add task') || low.startsWith('note ')) {
+        assistantTasks.push(q.trim());
+        return `<p>Got it — saved to your assistant list: <strong>${q.trim()}</strong></p>`;
+      }
+      if (low.includes('my task') || low.includes('reminder') || low.includes('to do') || low.includes('todo')) {
+        if (assistantTasks.length === 0) {
+          return `<p>You have no pending reminders yet. Say "remind me..." to add one.</p>`;
+        }
+        return `<p>Your saved items:<br/>${assistantTasks.map((t, i) => `${i + 1}. ${t}`).join('<br/>')}</p>`;
+      }
+      if (low.includes('draft') || low.includes('email') || low.includes('message')) {
+        return `<p><strong>Draft:</strong> Hi Team, please find today's Kejminerals Ops dispatch &amp; plant status synced. Let me know if any updates are needed.</p>`;
+      }
+      if (low.includes('chart') || low.includes('graph') || low.includes('plot') || low.includes('dispatch')) {
+        return `<p>Here is the dispatch chart (14,820 MT total in Q4):</p>
+          <div class="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3">
+            <svg viewBox="0 0 400 120" class="w-full h-28">
+              <line x1="20" y1="95" x2="380" y2="95" stroke="#CBD5E1" />
+              <rect x="45" y="35" width="24" height="60" rx="4" fill="#2563EB" />
+              <rect x="74" y="55" width="24" height="40" rx="4" fill="#10B981" />
+              <rect x="135" y="22" width="24" height="73" rx="4" fill="#2563EB" />
+              <rect x="164" y="45" width="24" height="50" rx="4" fill="#10B981" />
+              <rect x="225" y="16" width="24" height="79" rx="4" fill="#2563EB" />
+              <rect x="254" y="38" width="24" height="57" rx="4" fill="#10B981" />
+              <rect x="315" y="10" width="24" height="85" rx="4" fill="#2563EB" />
+              <rect x="344" y="32" width="24" height="63" rx="4" fill="#10B981" />
+              <text x="58" y="112" font-size="12" fill="#475569">Sep</text>
+              <text x="148" y="112" font-size="12" fill="#475569">Oct</text>
+              <text x="238" y="112" font-size="12" fill="#475569">Nov</text>
+              <text x="328" y="112" font-size="12" fill="#475569">Dec</text>
+            </svg>
+          </div>`;
+      }
+      if (low.includes('excel') || low.includes('xlsx')) {
+        return `<p>Sure—upload the image or file via <strong>+</strong> and I'll convert it to Excel.</p>`;
+      }
+      return `<p>Got it. I can help with tasks, drafts, charts, company files, or quick answers—just tell me what you need.</p>`;
+    }
+
+    function sendQuick(text) {
+      appendTurn(text, buildSmartAnswer(text));
+    }
+
+    function sendCustomPrompt() {
+      const inp = document.getElementById('promptInput');
+      const v = inp.value.trim();
+      if (!v) return;
+      appendTurn(v, buildSmartAnswer(v));
+      inp.value = '';
+    }
+
+    function simulateLiveSpeak() {
+      appendTurn(
+        '🎤 "What is today\'s dispatch total?"',
+        `<p>Today's dispatch is <strong>485 MT</strong> across 14 trips.</p>`
+      );
+    }
+
+    function simulateConnector(name) {
+      const feed = document.getElementById('trainingFeed');
+      const el = document.createElement('div');
+      el.className = 'p-3 rounded-2xl border border-slate-200 bg-[#F8FAFC] flex items-center justify-between';
+      el.innerHTML = `<span class="font-medium">${name} Sync</span><span class="text-emerald-600 font-semibold">Synced</span>`;
+      feed.prepend(el);
+    }
+
+    resetChat();
+  </script>
+</body>
+</html>

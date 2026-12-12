@@ -549,6 +549,119 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidAiKnowledgeSource(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'sourceType', 'origin', 'sharedFileId', 'fileName',
+          'mimeType', 'sizeBytes', 'status', 'chunkCount', 'summary', 'fileHash',
+          'url', 'uploadedBy', 'uploadedByEmpId', 'uploadedByUid', 'orgId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'sourceType', 'origin', 'sharedFileId', 'fileName',
+          'mimeType', 'sizeBytes', 'status', 'chunkCount', 'summary', 'fileHash',
+          'url', 'uploadedBy', 'uploadedByEmpId', 'uploadedByUid', 'orgId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+        data.sourceType in ['excel', 'word', 'pdf', 'image', 'url', 'sheet', 'text'] &&
+        data.origin in ['hq_ai_db', 'shared_folder', 'url'] &&
+        data.sharedFileId is string && data.sharedFileId.size() <= 64 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240 &&
+        data.mimeType is string && data.mimeType.size() <= 140 &&
+        data.sizeBytes is number && data.sizeBytes >= 0 &&
+        data.status in ['ready', 'indexing', 'error'] &&
+        data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 5000 &&
+        data.summary is string && data.summary.size() <= 2000 &&
+        data.fileHash is string && data.fileHash.size() <= 128 &&
+        data.url is string && data.url.size() <= 1500 &&
+        data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 100 &&
+        data.uploadedByEmpId is string && data.uploadedByEmpId.size() >= 1 && data.uploadedByEmpId.size() <= 32 &&
+        data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128 &&
+        data.orgId == 'kejmin' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiKnowledgeChunk(data) {
+      return data.keys().hasAll([
+          'chunkId', 'sourceId', 'sharedFileId', 'sourceName', 'origin',
+          'section', 'chunkIndex', 'content', 'keywords', 'actorUid',
+          'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'chunkId', 'sourceId', 'sharedFileId', 'sourceName', 'origin',
+          'section', 'chunkIndex', 'content', 'keywords', 'actorUid',
+          'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.chunkId) && data.chunkId.size() <= 96 &&
+        isValidId(data.sourceId) && data.sourceId.size() <= 64 &&
+        data.sharedFileId is string && data.sharedFileId.size() <= 64 &&
+        data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 240 &&
+        data.origin in ['hq_ai_db', 'shared_folder', 'url'] &&
+        data.section is string && data.section.size() <= 120 &&
+        data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 5000 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 12000 &&
+        data.keywords is list && data.keywords.size() <= 30 &&
+        (data.keywords.size() == 0 || data.keywords[0] is string) &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.orgId == 'kejmin' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiMemory(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'empId', 'category', 'content', 'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'empId', 'category', 'content', 'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.empId is string && data.empId.size() >= 1 && data.empId.size() <= 32 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+        data.orgId == 'kejmin' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiConversation(data) {
+      return data.keys().hasAll([
+          'convId', 'ownerUid', 'empId', 'title', 'messages', 'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'convId', 'ownerUid', 'empId', 'title', 'messages', 'orgId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.convId) && data.convId.size() <= 64 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.empId is string && data.empId.size() >= 1 && data.empId.size() <= 32 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.messages is list && data.messages.size() <= 60 &&
+        (data.messages.size() == 0 || data.messages[0] is map) &&
+        data.orgId == 'kejmin' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiAuditLog(data) {
+      return data.keys().hasAll([
+          'logId', 'actor', 'actorRole', 'actorUid', 'actionType', 'summary', 'orgId', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'logId', 'actor', 'actorRole', 'actorUid', 'actionType', 'summary', 'orgId', 'createdAt'
+        ]) &&
+        isValidId(data.logId) && data.logId.size() <= 64 &&
+        data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 100 &&
+        data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 60 &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 60 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+        data.orgId == 'kejmin' &&
+        data.createdAt is timestamp;
+    }
+
     // ===== Collection Rules =====
 
     match /admins/{uid} {
@@ -808,8 +921,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
-            existing().actorUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['out', 'breaks', 'note', 'updatedAt'])
+            (existing().actorUid == request.auth.uid || isCurrentBoundEmp(existing().uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['in', 'out', 'breaks', 'note', 'updatedAt'])
           ) || (
             existing().orgId == 'kejmin' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['in', 'out', 'note', 'correctedBy', 'updatedAt']) &&
@@ -929,7 +1042,7 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerified() && isValidId(fileId) && (
-        isAdmin() || existing().uploadedByUid == request.auth.uid || isCurrentBoundEmp(existing().uploadedByEmpId)
+        isFolderDeleter() || existing().uploadedByUid == request.auth.uid || isCurrentBoundEmp(existing().uploadedByEmpId)
       );
     }
 
@@ -1012,6 +1125,93 @@ service cloud.firestore {
           get(/databases/$(database)/documents/supportTickets/$(existing().ticketId)).data.reporterUid == request.auth.uid
         )
       );
+    }
+
+    match /aiKnowledgeSources/{sourceId} {
+      allow get: if isVerified() && isValidId(sourceId) && (resource == null || existing().orgId == 'kejmin');
+      allow list: if isVerified() && resource.data.orgId == 'kejmin';
+      allow create: if isVerified() && isValidId(sourceId) && isValidAiKnowledgeSource(incoming()) &&
+        incoming().id == sourceId &&
+        incoming().uploadedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().origin == 'shared_folder');
+      allow update: if isVerified() && isValidId(sourceId) && isValidAiKnowledgeSource(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().orgId == existing().orgId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().uploadedByUid == request.auth.uid);
+      allow delete: if isVerified() && isValidId(sourceId) && (
+        isAdmin() || existing().uploadedByUid == request.auth.uid || isFolderDeleter() || existing().origin == 'shared_folder'
+      );
+    }
+
+    match /aiKnowledgeChunks/{chunkId} {
+      allow get: if isVerified() && isValidId(chunkId) && (resource == null || existing().orgId == 'kejmin');
+      allow list: if isVerified() && resource.data.orgId == 'kejmin';
+      allow create: if isVerified() && isValidId(chunkId) && isValidAiKnowledgeChunk(incoming()) &&
+        incoming().chunkId == chunkId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(chunkId) && isValidAiKnowledgeChunk(incoming()) &&
+        incoming().chunkId == existing().chunkId &&
+        incoming().orgId == existing().orgId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().actorUid == request.auth.uid);
+      allow delete: if isVerified() && isValidId(chunkId) && (
+        isAdmin() || existing().actorUid == request.auth.uid || isFolderDeleter() || existing().origin == 'shared_folder'
+      );
+    }
+
+    match /aiMemories/{memoryId} {
+      allow get: if isVerified() && isValidId(memoryId) && (resource == null || existing().ownerUid == request.auth.uid);
+      allow list: if isVerified() && resource.data.ownerUid == request.auth.uid && resource.data.orgId == 'kejmin';
+      allow create: if isVerified() && isValidId(memoryId) && isValidAiMemory(incoming()) &&
+        incoming().id == memoryId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(memoryId) && isValidAiMemory(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().orgId == existing().orgId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().ownerUid == request.auth.uid;
+      allow delete: if isVerified() && isValidId(memoryId) && existing().ownerUid == request.auth.uid;
+    }
+
+    match /aiConversations/{convId} {
+      allow get: if isVerified() && isValidId(convId) && (resource == null || existing().ownerUid == request.auth.uid);
+      allow list: if isVerified() && resource.data.ownerUid == request.auth.uid && resource.data.orgId == 'kejmin';
+      allow create: if isVerified() && isValidId(convId) && isValidAiConversation(incoming()) &&
+        incoming().convId == convId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(convId) && isValidAiConversation(incoming()) &&
+        incoming().convId == existing().convId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().orgId == existing().orgId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().ownerUid == request.auth.uid;
+      allow delete: if isVerified() && isValidId(convId) && existing().ownerUid == request.auth.uid;
+    }
+
+    match /aiAuditLogs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && isAdmin();
+      allow list: if isVerified() && isAdmin() && resource.data.orgId == 'kejmin';
+      allow create: if isVerified() && isValidId(logId) && isValidAiAuditLog(incoming()) &&
+        incoming().logId == logId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

@@ -14,7 +14,8 @@ export type ViewId =
   | 'usr'
   | 'log'
   | 'mail'
-  | 'prof';
+  | 'prof'
+  | 'agent';
 
 export type MailDepartment =
   | 'Operations'
@@ -140,44 +141,6 @@ export interface MailBriefingSummary {
   tonnage: MailTonnageStats;
   hasCompanyUpdates: boolean;
   emptyMessage: string;
-}
-
-export interface MailAiExtracted {
-  department: MailDepartment;
-  refMetric: string;
-  urgent: boolean;
-  actionRequired: string;
-  summary: string;
-}
-
-export interface MailAiChatResponse {
-  title: string;
-  answer: string;
-  highlights: string[];
-  actionItems: string[];
-  matchedIds: string[];
-  extracted?: MailAiExtracted;
-}
-
-export interface MailAiQuickPeekResponse {
-  headline: string;
-  urgentDecisions: {
-    department: string;
-    action: string;
-    source: string;
-    metric: string;
-  }[];
-  dispatchAndDeals: {
-    sender: string;
-    metric: string;
-    summary: string;
-  }[];
-  financeUpdates: {
-    sender: string;
-    metric: string;
-    summary: string;
-  }[];
-  executiveShareText: string;
 }
 
 export type Priority = 'Low' | 'Medium' | 'High';

@@ -6,7 +6,6 @@ import {
 } from '../firebase';
 import { logAuditEvent } from '../services/firestoreService';
 import {
-  askKejminMailAi,
   buildMailBriefing,
   buildShareableBriefingText,
   CompanyMailStatus,
@@ -25,7 +24,6 @@ import {
   fetchServerMailMeta,
   fetchServerSentMails,
   formatIstDateHeading,
-  generateQuickPeekAiBrief,
   getCurrentIstClock,
   getSenderInitials,
   getTodayIstDateStr,
@@ -54,8 +52,6 @@ import {
   ClassifiedMailItem,
   DirectoryEntry,
   isDeveloperRole,
-  MailAiChatResponse,
-  MailAiQuickPeekResponse,
   MailAttachmentItem,
   MailDepartment,
   MailFolderId,
@@ -63,6 +59,7 @@ import {
 } from '../types';
 
 interface MailUpdateViewProps {
+  isActive?: boolean;
   me: DirectoryEntry;
   isAdmin?: boolean;
   onToast: (msg: string) => void;
@@ -80,14 +77,6 @@ interface PopoutMailWindow {
   zIndex: number;
 }
 
-interface KejminChatMessage {
-  id: string;
-  role: 'user' | 'ai' | 'error';
-  text: string;
-  aiData?: MailAiChatResponse;
-  timestampIst: string;
-}
-
 const FOLDER_NAMES: Record<MailFolderId, string> = {
   all: 'All Mail',
   important: 'Important Executive',
@@ -100,17 +89,8 @@ const FOLDER_NAMES: Record<MailFolderId, string> = {
   Finance: 'Finance, Invoices & Banking',
   HR: 'HR & Admin',
   General: 'General & Tenders',
-  spam: 'Junk / AI Spam',
+  spam: 'Junk / Spam',
 };
-
-const QUICK_AI_PROMPTS: { label: string; prompt: string }[] = [
-  { label: "Today's MD Update", prompt: "Give me today's complete executive update for MD" },
-  { label: 'Kirloskar Status', prompt: 'What is the Kirloskar invoice, PO & dispatch status?' },
-  { label: 'Finance & Bank', prompt: 'Summarize all Finance, Bank alerts & pending payments' },
-  { label: 'Urgent Actions', prompt: 'What urgent actions or approvals need immediate attention?' },
-  { label: 'Sent Mails', prompt: 'Show what mails were sent by KMPL today' },
-  { label: 'Draft Mails', prompt: 'Summarize all draft mails and pending replies' },
-];
 
 function getViewportZoom(): number {
   if (typeof window === 'undefined') return 1;
@@ -238,9 +218,10 @@ const EMPTY_MAIL_STATUS: CompanyMailStatus = {
   manuallyDisconnected: false,
 };
 
-export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onToast }) => {
+export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ isActive = true, me, isAdmin, onToast }) => {
+  const isDeveloper = isDeveloperRole(me.role);
   const canManageOfficialMail = Boolean(
-    isAdmin || isDeveloperRole(me.role) || me.role === 'Company Owner'
+    isAdmin || isDeveloper || me.role === 'Company Owner'
   );
   const [todayIst, setTodayIst] = useState<string>(() => getTodayIstDateStr());
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIstDateStr());
@@ -274,17 +255,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
 
   // MD Quick Peek Modal State
   const [quickPeekOpen, setQuickPeekOpen] = useState<boolean>(false);
-  const [quickPeekAiBrief, setQuickPeekAiBrief] = useState<MailAiQuickPeekResponse | null>(null);
-  const [quickPeekAiLoading, setQuickPeekAiLoading] = useState<boolean>(false);
-  const [quickPeekAiError, setQuickPeekAiError] = useState<string | null>(null);
-
-  // KEJMIN AI Drawer State
-  const [aiDrawerOpen, setAiDrawerOpen] = useState<boolean>(false);
-  const [aiMode, setAiMode] = useState<'ask' | 'analyze'>('ask');
-  const [aiInput, setAiInput] = useState<string>('');
-  const [aiLoading, setAiLoading] = useState<boolean>(false);
-  const [chatHistory, setChatHistory] = useState<KejminChatMessage[]>([]);
-  const chatFeedRef = useRef<HTMLDivElement>(null);
 
   // Draft & Direct Send Composer Modal State
   const [draftModalOpen, setDraftModalOpen] = useState<boolean>(false);
@@ -300,7 +270,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
   const [composerDropActive, setComposerDropActive] = useState<boolean>(false);
   const [draftSaving, setDraftSaving] = useState<boolean>(false);
   const [draftSending, setDraftSending] = useState<boolean>(false);
-  const [draftAiGenerating, setDraftAiGenerating] = useState<boolean>(false);
   const [pendingMailConfirm, setPendingMailConfirm] = useState<MailConfirmAction | null>(null);
   const [confirmBusy, setConfirmBusy] = useState<boolean>(false);
   const composerFileInputRef = useRef<HTMLInputElement>(null);
@@ -335,8 +304,10 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
   const [appPassConnecting, setAppPassConnecting] = useState<boolean>(false);
   const silentMailRefreshRef = useRef<boolean>(false);
 
-  // Keep IST date and clock updated cleanly
+  // Keep IST date and clock updated cleanly (paused while hidden in keep-alive cache)
   useEffect(() => {
+    if (!isActive) return;
+    setIstClock(getCurrentIstClock());
     const id = window.setInterval(() => {
       const nextIst = getTodayIstDateStr();
       setTodayIst((prev) => {
@@ -348,7 +319,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       setIstClock(getCurrentIstClock());
     }, 30_000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [isActive]);
 
   // Close Smart Search dropdown on outside click
   useEffect(() => {
@@ -361,20 +332,11 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  // Scroll chat feed to bottom when messages update
-  useEffect(() => {
-    if (chatFeedRef.current) {
-      chatFeedRef.current.scrollTop = chatFeedRef.current.scrollHeight;
-    }
-  }, [chatHistory, aiLoading, aiDrawerOpen]);
-
   // Subscribe live to /daily_mail_updates/{YYYY-MM-DD} + REST fallback
   useEffect(() => {
     let active = true;
     setLoading(true);
     setErrorMsg(null);
-    setQuickPeekAiBrief(null);
-    setQuickPeekAiError(null);
 
     const unsubscribe = subscribeDailyMailUpdates(
       selectedDate,
@@ -648,7 +610,10 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     }
   }, []);
 
-  // Initial load & silent background keep-alive (never re-prompts user once connected)
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+
+  // Initial load & silent background keep-alive (runs once on first open; never re-fetches on tab switch)
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -667,7 +632,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     })();
 
     const statusInterval = window.setInterval(() => {
-      void refreshMailStatus();
+      if (isActiveRef.current) void refreshMailStatus();
     }, 60_000);
 
     return () => {
@@ -1289,7 +1254,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
   );
 
   const handleShareTodaysUpdate = useCallback(async () => {
-    const shareText = quickPeekAiBrief?.executiveShareText || buildShareableBriefingText(briefing);
+    const shareText = buildShareableBriefingText(briefing);
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -1317,7 +1282,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
       action: `copied executive daily mail briefing for ${selectedDate} (IST)`,
       target: selectedDate,
     });
-  }, [quickPeekAiBrief, briefing, selectedDate, me.name, me.empId, onToast, copyTextToClipboard]);
+  }, [briefing, selectedDate, me.name, me.empId, onToast, copyTextToClipboard]);
 
   const handleToggleSpam = useCallback(
     (item: ClassifiedMailItem) => {
@@ -1329,13 +1294,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         actorUserId: me.empId,
         category: 'Mail',
         action: nextSpam
-          ? `moved email "${item.subject}" to Junk / AI Spam`
+          ? `moved email "${item.subject}" to Junk / Spam`
           : `restored email "${item.subject}" to Executive Inbox`,
         target: item.id,
         before: item.spam ? 'spam' : 'inbox',
         after: nextSpam ? 'spam' : 'inbox',
       });
-      onToast(nextSpam ? 'Moved to Junk / AI Spam' : 'Restored to Executive Inbox');
+      onToast(nextSpam ? 'Moved to Junk / Spam' : 'Restored to Executive Inbox');
     },
     [me.name, me.empId, onToast]
   );
@@ -1580,95 +1545,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     },
     [focusWindow]
   );
-
-  // Server-Side Gemini AI Chat Invocation
-  const askKejminIntelligence = useCallback(
-    async (promptText: string, explicitMode?: 'ask' | 'analyze') => {
-      const q = promptText.trim();
-      if (!q || aiLoading) return;
-
-      const resolvedMode: 'ask' | 'analyze' = explicitMode || aiMode;
-
-      const userMsg: KejminChatMessage = {
-        id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        role: 'user',
-        text: q,
-        timestampIst: getCurrentIstClock(),
-      };
-      setChatHistory((prev) => [...prev, userMsg]);
-      setAiInput('');
-      setAiLoading(true);
-
-      try {
-        void logAuditEvent({
-          actor: me.name,
-          actorUserId: me.empId,
-          category: 'Mail',
-          action: `queried KEJMIN Mail AI (${resolvedMode}): "${q.slice(0, 140)}"`,
-          target: selectedDate,
-        });
-        const aiResult = await askKejminMailAi({
-          question: q,
-          mode: resolvedMode,
-          dateStr: selectedDate,
-          items: allItems,
-        });
-        setChatHistory((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            role: 'ai',
-            text: aiResult.answer,
-            aiData: aiResult,
-            timestampIst: getCurrentIstClock(),
-          },
-        ]);
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Unable to reach KEJMIN AI service.';
-        setChatHistory((prev) => [
-          ...prev,
-          {
-            id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            role: 'error',
-            text: message,
-            timestampIst: getCurrentIstClock(),
-          },
-        ]);
-      } finally {
-        setAiLoading(false);
-      }
-    },
-    [aiLoading, aiMode, selectedDate, allItems, me.name, me.empId]
-  );
-
-  // Server-Side Gemini AI Quick Peek Executive Synthesis
-  const handleGenerateAiQuickPeek = useCallback(async () => {
-    if (briefing.companyItems.length === 0 || quickPeekAiLoading) return;
-    setQuickPeekAiLoading(true);
-    setQuickPeekAiError(null);
-    try {
-      const result = await generateQuickPeekAiBrief({
-        dateStr: selectedDate,
-        items: briefing.companyItems,
-      });
-      setQuickPeekAiBrief(result);
-      void logAuditEvent({
-        actor: me.name,
-        actorUserId: me.empId,
-        category: 'Mail',
-        action: `generated AI Quick Peek executive brief for ${selectedDate} (${briefing.companyItems.length} mails)`,
-        target: selectedDate,
-      });
-      onToast('KEJMIN AI executive brief synthesized');
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Unable to synthesize AI executive brief.';
-      setQuickPeekAiError(msg);
-    } finally {
-      setQuickPeekAiLoading(false);
-    }
-  }, [briefing.companyItems, quickPeekAiLoading, selectedDate, me.name, me.empId, onToast]);
 
   const selectAndScrollMail = useCallback((item: ClassifiedMailItem) => {
     setSearchDropdownOpen(false);
@@ -2168,44 +2044,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     });
   }, []);
 
-  const handleAiGenerateDraft = useCallback(async () => {
-    if (draftAiGenerating) return;
-    setDraftAiGenerating(true);
-    try {
-      const prompt = [
-        `Write a crisp, professional corporate email draft from ${me.name} (KEJ Minerals Private Limited).`,
-        draftTo.trim() ? `Recipient: ${draftTo.trim()}` : '',
-        draftSubject.trim() ? `Subject: ${draftSubject.trim()}` : '',
-        draftBody.trim() ? `Context / Points to include:\n${draftBody.trim()}` : 'Write an executive follow-up email based on today\'s operational context.',
-        'Output the ready-to-send email body directly in the answer field.',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const aiRes = await askKejminMailAi({
-        question: prompt,
-        mode: 'ask',
-        dateStr: selectedDate,
-        items: allItems,
-      });
-      if (aiRes.answer.trim()) {
-        setDraftBody(aiRes.answer.trim());
-        void logAuditEvent({
-          actor: me.name,
-          actorUserId: me.empId,
-          category: 'Mail',
-          action: `generated AI email draft${draftSubject.trim() ? ` for "${draftSubject.trim()}"` : ''}`,
-          target: draftTo.trim() || selectedDate,
-        });
-        onToast('KEJMIN AI drafted the email body');
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to generate AI draft.');
-    } finally {
-      setDraftAiGenerating(false);
-    }
-  }, [draftAiGenerating, me.name, me.empId, draftTo, draftSubject, draftBody, selectedDate, allItems, onToast]);
-
   const headingDate = formatIstDateHeading(selectedDate);
   const myInitials = useMemo(() => getSenderInitials(me.name || 'KM'), [me.name]);
 
@@ -2223,7 +2061,7 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
     { id: 'Lab/Quality', label: 'Lab / Quality', count: briefing.companyItems.filter((i) => i.department === 'Lab/Quality').length },
     { id: 'HR', label: 'HR & Admin', count: briefing.companyItems.filter((i) => i.department === 'HR').length },
     { id: 'General', label: 'General & Tenders', count: briefing.companyItems.filter((i) => i.department === 'General').length },
-    { id: 'spam', label: 'Junk / AI Spam', count: briefing.ignoredItems.length, isSpam: true },
+    { id: 'spam', label: 'Junk / Spam', count: briefing.ignoredItems.length, isSpam: true },
   ];
 
   const quickPeekDeals = useMemo(
@@ -2327,22 +2165,9 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
                 <>
                   <div className="outlook-instant-summary">
                     <span>
-                      Found <b>{searchPreviewItems.length}</b> intelligent match(es) for{' '}
+                      Found <b>{searchPreviewItems.length}</b> match(es) for{' '}
                       <b>&ldquo;{searchQuery.trim()}&rdquo;</b>
                     </span>
-                    <button
-                      type="button"
-                      className="outlook-ask-from-search"
-                      onClick={() => {
-                        const q = searchQuery.trim();
-                        setSearchDropdownOpen(false);
-                        setAiMode('ask');
-                        setAiDrawerOpen(true);
-                        void askKejminIntelligence(q, 'ask');
-                      }}
-                    >
-                      Ask KEJMIN AI ↗
-                    </button>
                   </div>
                   <div className="outlook-search-results">
                     {searchPreviewItems.length === 0 ? (
@@ -3092,16 +2917,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
                 <div className="empty-actions">
                   <button
                     type="button"
-                    className="outlook-btn-primary"
-                    onClick={() => {
-                      setAiMode('analyze');
-                      setAiDrawerOpen(true);
-                    }}
-                  >
-                    Analyze Pasted Mail in KEJMIN AI
-                  </button>
-                  <button
-                    type="button"
                     className="outlook-btn-ghost"
                     onClick={() => void handleManualRefresh(selectedDate, false)}
                   >
@@ -3330,20 +3145,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
                         </button>
                       </>
                     )}
-                    <button
-                      type="button"
-                      className="rp-btn-secondary"
-                      onClick={() => {
-                        setAiMode('ask');
-                        setAiDrawerOpen(true);
-                        void askKejminIntelligence(
-                          `Summarize key points, metrics, and required action from the email "${selectedItem.subject}" from ${selectedItem.senderName}.`,
-                          'ask'
-                        );
-                      }}
-                    >
-                      Ask AI
-                    </button>
                     <button
                       type="button"
                       className="rp-btn-primary"
@@ -3692,32 +3493,10 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
         </section>
       </div>
 
-      {/* PORTAL: Floating Glassmorphism KEJMIN AI FAB, Pop-Out Windows, Taskbar Dock, Quick Peek Modal & KEJMIN AI Drawer */}
+      {/* PORTAL: Pop-Out Windows, Taskbar Dock & Quick Peek Modal */}
       {typeof document !== 'undefined' &&
         createPortal(
           <div className="kmpl-mail-portals">
-            {/* Floating Glassmorphism KEJMIN AI Emblem */}
-            <button
-              type="button"
-              title="Open KEJMIN AI Personal Intelligence"
-              className="kejmin-glass-fab"
-              onClick={() => setAiDrawerOpen(true)}
-            >
-              <span className="fab-orb">
-                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M12 2L14.8 8.8L22 12L14.8 15.2L12 22L9.2 15.2L2 12L9.2 8.8L12 2Z" />
-                </svg>
-                <span className="fab-live-dot" />
-              </span>
-              <span className="fab-labels">
-                <span className="fab-top">
-                  <span className="fab-brand">KEJMIN</span>
-                  <span className="fab-ai-pill">AI</span>
-                </span>
-                <span className="fab-sub">Ask Intelligence</span>
-              </span>
-            </button>
-
             {/* Popped-out Resizable Mail Reader Windows */}
             {openWindows
               .filter((w) => !w.minimized)
@@ -4065,25 +3844,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
                       {headingDate} ({selectedDate}) • Operational &amp; Financial Digest
                     </span>
                     <div className="qp-toolbar-btns">
-                      {briefing.hasCompanyUpdates && (
-                        <button
-                          type="button"
-                          className="qp-ai-synth-btn"
-                          disabled={quickPeekAiLoading}
-                          onClick={() => void handleGenerateAiQuickPeek()}
-                        >
-                          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                            <path d="M12 2L14.8 8.8L22 12L14.8 15.2L12 22L9.2 15.2L2 12L9.2 8.8L12 2Z" />
-                          </svg>
-                          <span>
-                            {quickPeekAiLoading
-                              ? 'Synthesizing...'
-                              : quickPeekAiBrief
-                              ? 'Refresh AI Synthesis'
-                              : 'Synthesize with KEJMIN AI'}
-                          </span>
-                        </button>
-                      )}
                       <button
                         type="button"
                         className="qp-copy-btn"
@@ -4095,12 +3855,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
                   </div>
 
                   <div className="qp-body">
-                    {quickPeekAiError && (
-                      <div className="qp-ai-err" role="alert">
-                        {quickPeekAiError}
-                      </div>
-                    )}
-
                     {!briefing.hasCompanyUpdates ? (
                       <div className="qp-empty-box">
                         <h3>No company emails have been logged for {selectedDate} so far.</h3>
@@ -4110,13 +3864,6 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
                       </div>
                     ) : (
                       <>
-                        {quickPeekAiBrief && (
-                          <div className="qp-ai-headline-banner">
-                            <span className="qp-ai-badge">KEJMIN AI MD Synthesis</span>
-                            <p>{quickPeekAiBrief.headline}</p>
-                          </div>
-                        )}
-
                         <div className="qp-stat-grid">
                           <div className="qp-stat-card">
                             <div className="lbl">Actionable Mails</div>
@@ -4134,367 +3881,61 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
 
                         <div className="qp-section">
                           <div className="qp-section-hd red">1. Urgent Management Decisions</div>
-                          {quickPeekAiBrief ? (
-                            <ul className="qp-list">
-                              {quickPeekAiBrief.urgentDecisions.length === 0 ? (
-                                <li>No urgent escalations reported in today&apos;s batch.</li>
-                              ) : (
-                                quickPeekAiBrief.urgentDecisions.map((u, idx) => (
-                                  <li key={idx}>
-                                    <b>[{u.department}]</b> {u.action} —{' '}
-                                    <span className="muted">
-                                      {u.source} ({u.metric})
-                                    </span>
-                                  </li>
-                                ))
-                              )}
-                            </ul>
-                          ) : (
-                            <ul className="qp-list">
-                              {urgentItems.length === 0 ? (
-                                <li>No urgent management actions flagged for {selectedDate}.</li>
-                              ) : (
-                                urgentItems.map((u) => (
-                                  <li key={u.id}>
-                                    <b>[{u.department}]</b> {u.actionRequired} —{' '}
-                                    <span className="muted">
-                                      {u.senderName} ({u.refMetric})
-                                    </span>
-                                  </li>
-                                ))
-                              )}
-                            </ul>
-                          )}
+                          <ul className="qp-list">
+                            {urgentItems.length === 0 ? (
+                              <li>No urgent management actions flagged for {selectedDate}.</li>
+                            ) : (
+                              urgentItems.map((u) => (
+                                <li key={u.id}>
+                                  <b>[{u.department}]</b> {u.actionRequired} —{' '}
+                                  <span className="muted">
+                                    {u.senderName} ({u.refMetric})
+                                  </span>
+                                </li>
+                              ))
+                            )}
+                          </ul>
                         </div>
 
                         <div className="qp-section">
                           <div className="qp-section-hd green">2. Dispatch, Mines &amp; Deals</div>
-                          {quickPeekAiBrief ? (
-                            <ul className="qp-list">
-                              {quickPeekAiBrief.dispatchAndDeals.length === 0 ? (
-                                <li>No dispatch, mine inward, or deal updates logged.</li>
-                              ) : (
-                                quickPeekAiBrief.dispatchAndDeals.map((d, idx) => (
-                                  <li key={idx}>
-                                    <b>
-                                      {d.sender} ({d.metric}):
-                                    </b>{' '}
-                                    {d.summary}
-                                  </li>
-                                ))
-                              )}
-                            </ul>
-                          ) : (
-                            <ul className="qp-list">
-                              {quickPeekDeals.length === 0 ? (
-                                <li>No dispatch, mines, or tender mails logged on {selectedDate}.</li>
-                              ) : (
-                                quickPeekDeals.map((d) => (
-                                  <li key={d.id}>
-                                    <b>
-                                      {d.senderName} ({d.refMetric}):
-                                    </b>{' '}
-                                    {d.summary}
-                                  </li>
-                                ))
-                              )}
-                            </ul>
-                          )}
+                          <ul className="qp-list">
+                            {quickPeekDeals.length === 0 ? (
+                              <li>No dispatch, mines, or tender mails logged on {selectedDate}.</li>
+                            ) : (
+                              quickPeekDeals.map((d) => (
+                                <li key={d.id}>
+                                  <b>
+                                    {d.senderName} ({d.refMetric}):
+                                  </b>{' '}
+                                  {d.summary}
+                                </li>
+                              ))
+                            )}
+                          </ul>
                         </div>
 
                         <div className="qp-section">
                           <div className="qp-section-hd blue">3. Finance &amp; Banking Updates</div>
-                          {quickPeekAiBrief ? (
-                            <ul className="qp-list">
-                              {quickPeekAiBrief.financeUpdates.length === 0 ? (
-                                <li>No finance or banking notices logged.</li>
-                              ) : (
-                                quickPeekAiBrief.financeUpdates.map((f, idx) => (
-                                  <li key={idx}>
-                                    <b>
-                                      {f.sender} ({f.metric}):
-                                    </b>{' '}
-                                    {f.summary}
-                                  </li>
-                                ))
-                              )}
-                            </ul>
-                          ) : (
-                            <ul className="qp-list">
-                              {financeItems.length === 0 ? (
-                                <li>No finance, invoice, or Tally emails logged on {selectedDate}.</li>
-                              ) : (
-                                financeItems.map((f) => (
-                                  <li key={f.id}>
-                                    <b>
-                                      {f.senderName} ({f.refMetric}):
-                                    </b>{' '}
-                                    {f.summary}
-                                  </li>
-                                ))
-                              )}
-                            </ul>
-                          )}
+                          <ul className="qp-list">
+                            {financeItems.length === 0 ? (
+                              <li>No finance, invoice, or Tally emails logged on {selectedDate}.</li>
+                            ) : (
+                              financeItems.map((f) => (
+                                <li key={f.id}>
+                                  <b>
+                                    {f.senderName} ({f.refMetric}):
+                                  </b>{' '}
+                                  {f.summary}
+                                </li>
+                              ))
+                            )}
+                          </ul>
                         </div>
                       </>
                     )}
                   </div>
                 </div>
-              </div>
-            )}
-
-            {/* KEJMIN Personal Intelligence Slide-over AI Drawer */}
-            {aiDrawerOpen && (
-              <div className="kejmin-ai-drawer" role="dialog" aria-label="KEJMIN AI Assistant">
-                <div className="ai-drawer-top">
-                  <div className="ai-drawer-brand">
-                    <div className="ai-brand-icon">
-                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M12 2L14.8 8.8L22 12L14.8 15.2L12 22L9.2 15.2L2 12L9.2 8.8L12 2Z" />
-                      </svg>
-                    </div>
-                    <div>
-                      <div className="ai-brand-line">
-                        <span className="name">KEJMIN AI</span>
-                        <span className="badge">Personal Intelligence</span>
-                      </div>
-                      <div className="ai-brand-sub">
-                        Ask any question across KMPL mails or paste text to extract updates
-                      </div>
-                    </div>
-                  </div>
-                  <div className="ai-drawer-ctrls">
-                    <button
-                      type="button"
-                      className="ai-clear-btn"
-                      onClick={() => setChatHistory([])}
-                    >
-                      Clear
-                    </button>
-                    <button
-                      type="button"
-                      className="ai-close-btn"
-                      title="Close KEJMIN AI"
-                      onClick={() => setAiDrawerOpen(false)}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </div>
-
-                <div className="ai-mode-bar">
-                  <div className="ai-mode-tabs">
-                    <button
-                      type="button"
-                      className={aiMode === 'ask' ? 'on' : ''}
-                      onClick={() => setAiMode('ask')}
-                    >
-                      Ask Mail Intelligence
-                    </button>
-                    <button
-                      type="button"
-                      className={aiMode === 'analyze' ? 'on' : ''}
-                      onClick={() => setAiMode('analyze')}
-                    >
-                      Analyze Pasted Mail / Text
-                    </button>
-                  </div>
-                  <span className="ai-indexed-badge">{allItems.length} Mails Indexed</span>
-                </div>
-
-                <div className="ai-chips-bar">
-                  {QUICK_AI_PROMPTS.map((chip) => (
-                    <button
-                      key={chip.label}
-                      type="button"
-                      className="ai-prompt-chip"
-                      disabled={aiLoading}
-                      onClick={() => {
-                        setAiMode('ask');
-                        void askKejminIntelligence(chip.prompt, 'ask');
-                      }}
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div ref={chatFeedRef} className="ai-chat-feed">
-                  {chatHistory.length === 0 ? (
-                    <div className="ai-welcome-card">
-                      <div className="ai-welcome-title">
-                        KEJMIN AI Ready for {selectedDate} (IST)
-                      </div>
-                      <p>
-                        Ask questions about today&apos;s operations, dispatch tonnages, Kirloskar/NMDC status, Finance invoices, or switch to{' '}
-                        <b>Analyze Pasted Mail / Text</b> to extract structured KMPL updates from raw text.
-                      </p>
-                    </div>
-                  ) : (
-                    chatHistory.map((msg, msgIdx) => {
-                      if (msg.role === 'user') {
-                        return (
-                          <div key={msg.id} className="ai-bubble-row user">
-                            <div className="ai-bubble user">{msg.text}</div>
-                          </div>
-                        );
-                      }
-                      if (msg.role === 'error') {
-                        const prevUserMsg = [...chatHistory.slice(0, msgIdx)]
-                          .reverse()
-                          .find((m) => m.role === 'user');
-                        return (
-                          <div key={msg.id} className="ai-bubble-row ai">
-                            <div className="ai-bubble error">
-                              <strong>KEJMIN AI Error</strong>
-                              <p>{msg.text}</p>
-                              {prevUserMsg && (
-                                <button
-                                  type="button"
-                                  className="outlook-btn-ghost"
-                                  style={{ marginTop: 8, padding: '4px 10px', fontSize: 11 }}
-                                  disabled={aiLoading}
-                                  onClick={() => void askKejminIntelligence(prevUserMsg.text)}
-                                >
-                                  Retry Request
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      }
-                      const data = msg.aiData;
-                      const linkedItems = (data?.matchedIds || [])
-                        .map((id) => allItems.find((i) => i.id === id))
-                        .filter((x): x is ClassifiedMailItem => Boolean(x));
-
-                      return (
-                        <div key={msg.id} className="ai-bubble-row ai">
-                          <div className="ai-bubble ai">
-                            <div className="ai-res-title">
-                              {data?.title || 'KEJMIN AI Intelligence'}
-                            </div>
-                            <div className="ai-res-answer">{msg.text}</div>
-
-                            {data?.extracted && (
-                              <div className="ai-extracted-grid">
-                                <div>
-                                  <span>Department:</span>{' '}
-                                  <b>{data.extracted.department}</b>
-                                </div>
-                                <div>
-                                  <span>Metric / Ref:</span>{' '}
-                                  <b>{data.extracted.refMetric}</b>
-                                </div>
-                                <div className="col-span-2">
-                                  <span>Action Required:</span>{' '}
-                                  <b className={data.extracted.urgent ? 'urgent' : ''}>
-                                    {data.extracted.actionRequired}
-                                  </b>
-                                </div>
-                              </div>
-                            )}
-
-                            {data && data.highlights.length > 0 && (
-                              <ul className="ai-res-list">
-                                {data.highlights.map((h, idx) => (
-                                  <li key={idx}>{h}</li>
-                                ))}
-                              </ul>
-                            )}
-
-                            {data && data.actionItems.length > 0 && (
-                              <div className="ai-actions-box">
-                                <div className="ai-actions-lbl">Action Items</div>
-                                <ul>
-                                  {data.actionItems.map((act, idx) => (
-                                    <li key={idx}>{act}</li>
-                                  ))}
-                                </ul>
-                              </div>
-                            )}
-
-                            {linkedItems.length > 0 && (
-                              <div className="ai-matched-list">
-                                {linkedItems.map((m) => (
-                                  <button
-                                    key={m.id}
-                                    type="button"
-                                    className="ai-matched-card"
-                                    onClick={() => {
-                                      selectAndScrollMail(m);
-                                      setAiDrawerOpen(false);
-                                    }}
-                                  >
-                                    <div className="mc-top">
-                                      <span className="mc-sender">{m.senderName}</span>
-                                      <span className="mc-metric">{m.refMetric}</span>
-                                    </div>
-                                    <div className="mc-subj">{m.subject}</div>
-                                    <div className="mc-act">Action: {m.actionRequired}</div>
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-
-                  {aiLoading && (
-                    <div className="ai-bubble-row ai">
-                      <div className="ai-bubble ai thinking">
-                        KEJMIN AI is analyzing your {aiMode === 'analyze' ? 'pasted text' : 'KMPL mails'}...
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <form
-                  className="ai-input-dock"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void askKejminIntelligence(aiInput);
-                  }}
-                >
-                  <div className="ai-textarea-box">
-                    <textarea
-                      rows={3}
-                      value={aiInput}
-                      disabled={aiLoading}
-                      onChange={(e) => setAiInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void askKejminIntelligence(aiInput);
-                        }
-                      }}
-                      placeholder={
-                        aiMode === 'analyze'
-                          ? 'Paste any raw email, dispatch log, weighbridge slip, or bank advice text here...'
-                          : "Ask KEJMIN AI anything (e.g., 'Any update on Jai Raj Ispat or RNJP demurrage?') or paste text to extract..."
-                      }
-                    />
-                    <div className="ai-textarea-bar">
-                      <span>
-                        {aiMode === 'analyze'
-                          ? 'Extracts department, metric, urgency & action items'
-                          : 'Searches all KMPL mails + extracts pasted text'}
-                      </span>
-                      <button
-                        type="submit"
-                        className="ai-send-btn"
-                        disabled={aiLoading || !aiInput.trim()}
-                      >
-                        <span>{aiMode === 'analyze' ? 'Analyze Text' : 'Ask KEJMIN'}</span>
-                        <svg fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3" />
-                        </svg>
-                      </button>
-                    </div>
-                  </div>
-                </form>
               </div>
             )}
 
@@ -4716,21 +4157,13 @@ export const MailUpdateView: React.FC<MailUpdateViewProps> = ({ me, isAdmin, onT
                         >
                           📎 Attach Files / Images
                         </button>
-                        <button
-                          type="button"
-                          className="qp-ai-btn"
-                          disabled={draftAiGenerating}
-                          onClick={() => void handleAiGenerateDraft()}
-                        >
-                          {draftAiGenerating ? 'Generating...' : '✨ AI Draft'}
-                        </button>
                       </div>
                     </div>
                     <textarea
                       rows={7}
                       value={draftBody}
                       onChange={(e) => setDraftBody(e.target.value)}
-                      placeholder="Write your email message here, or click 'AI Draft' to generate one..."
+                      placeholder="Write your email message here..."
                     />
 
                     {/* Drag & Drop + Multi-File Attachment Uploader inside Composer */}

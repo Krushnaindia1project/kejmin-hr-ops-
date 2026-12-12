@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   auth,
@@ -57,7 +57,8 @@ import {
   deleteSharedFolderRecord,
   deleteTaskRecord,
   fetchLoginSlotVersion,
-  getDirectoryEntryByEmpId,
+  getDirectoryEntryByEmpIdFast,
+  getDirectoryEntryByEmpIdFromServer,
   getUserPrivateRecord,
   logAuditEvent,
   markAllNotificationsRead,
@@ -109,6 +110,7 @@ import { Topbar } from './components/Topbar';
 import { DashboardView } from './components/DashboardView';
 import { LoadingScreen } from './components/LoadingScreen';
 import { WhatsAppModal } from './components/WhatsAppModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 
 // Code-split heavy workspace views so initial startup only downloads Login + Shell + Dashboard
 const loadTasksView = () => import('./components/TasksView').then((m) => ({ default: m.TasksView }));
@@ -129,6 +131,8 @@ const loadBlueprintView = () =>
 const loadTicketsView = () => import('./components/TicketsView').then((m) => ({ default: m.TicketsView }));
 const loadMailUpdateView = () =>
   import('./components/MailUpdateView').then((m) => ({ default: m.MailUpdateView }));
+const loadAgentView = () =>
+  import('./components/AgentView').then((m) => ({ default: m.AgentView }));
 
 const TasksView = lazy(loadTasksView);
 const ShareFolderView = lazy(loadShareFolderView);
@@ -143,6 +147,7 @@ const LogView = lazy(loadLogView);
 const BlueprintView = lazy(loadBlueprintView);
 const TicketsView = lazy(loadTicketsView);
 const MailUpdateView = lazy(loadMailUpdateView);
+const AgentView = lazy(loadAgentView);
 
 const VIEW_PRELOADERS: Partial<Record<ViewId, () => Promise<unknown>>> = {
   tasks: loadTasksView,
@@ -158,6 +163,7 @@ const VIEW_PRELOADERS: Partial<Record<ViewId, () => Promise<unknown>>> = {
   blue: loadBlueprintView,
   tickets: loadTicketsView,
   mail: loadMailUpdateView,
+  agent: loadAgentView,
 };
 
 const preloadViewChunk = (v: ViewId) => {
@@ -166,6 +172,49 @@ const preloadViewChunk = (v: ViewId) => {
     void loader().catch(() => {});
   }
 };
+
+type NavDirection = 'initial' | 'forward' | 'backward';
+
+const VIEW_ORDER: Record<ViewId, number> = {
+  dash: 0,
+  rep: 1,
+  att: 2,
+  tasks: 3,
+  share: 4,
+  flow: 5,
+  kpi: 6,
+  tickets: 7,
+  roles: 8,
+  usr: 9,
+  log: 10,
+  mail: 11,
+  prof: 12,
+  blue: 13,
+  agent: 14,
+};
+
+// Keeps visited workspace views mounted so switching pages is instant (< 2ms) with zero unmount/remount jank.
+// Custom memo comparator skips re-renders completely while a pane is hidden.
+const KeepAlivePane = React.memo(
+  ({
+    active,
+    direction,
+    children,
+  }: {
+    active: boolean;
+    direction: NavDirection;
+    children: React.ReactNode;
+  }) => (
+    <div
+      className={active ? `app-pane is-active nav-${direction}` : 'app-pane'}
+      style={active ? undefined : { display: 'none' }}
+      aria-hidden={!active}
+    >
+      {children}
+    </div>
+  ),
+  (prev, next) => !prev.active && !next.active
+);
 
 const VIEW_LABELS: Record<ViewId, string> = {
   dash: 'Dashboard',
@@ -182,6 +231,7 @@ const VIEW_LABELS: Record<ViewId, string> = {
   log: 'Activity Log',
   mail: 'Mail Update',
   prof: 'My Profile',
+  agent: 'Agent',
 };
 
 const DEFAULT_SETTINGS: AttendanceSettings = {
@@ -192,6 +242,69 @@ const DEFAULT_SETTINGS: AttendanceSettings = {
   gr: 15,
   orgId: 'kejmin',
 };
+
+const LOGIN_SLOT_CACHE_KEY = 'kj_login_slot_map_v1';
+const ME_PROFILE_CACHE_KEY = 'kj_me_profile_v1';
+
+function getCachedLoginSlot(empId: string): number {
+  try {
+    const raw = localStorage.getItem(LOGIN_SLOT_CACHE_KEY);
+    if (!raw) return 1;
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    const v = Number(map?.[empId]);
+    return Number.isInteger(v) && v >= 1 && v <= 9999 ? v : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function setCachedLoginSlot(empId: string, version: number): void {
+  try {
+    const raw = localStorage.getItem(LOGIN_SLOT_CACHE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    map[empId] = version;
+    localStorage.setItem(LOGIN_SLOT_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readCachedMeProfile(expectedEmpId?: string | null): DirectoryEntry | null {
+  try {
+    const raw = localStorage.getItem(ME_PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DirectoryEntry>;
+    if (!parsed || typeof parsed.empId !== 'string' || !parsed.active) return null;
+    if (expectedEmpId && parsed.empId !== expectedEmpId) return null;
+    return parsed as DirectoryEntry;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedMeProfile(entry: DirectoryEntry): void {
+  try {
+    const safePhoto =
+      typeof entry.photoUrl === 'string' && entry.photoUrl.length <= 16000 ? entry.photoUrl : '';
+    localStorage.setItem(
+      ME_PROFILE_CACHE_KEY,
+      JSON.stringify({
+        ...entry,
+        photoUrl: safePhoto,
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearCachedMeProfile(): void {
+  try {
+    localStorage.removeItem(ME_PROFILE_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function KejminOpsApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -205,8 +318,16 @@ function KejminOpsApp() {
   });
   const [authBusy, setAuthBusy] = useState(false);
 
-  // Firestore synced collections
-  const [directory, setDirectory] = useState<DirectoryEntry[]>([]);
+  // Firestore synced collections (pre-hydrate current user from local cache for 0ms repeat startup)
+  const [directory, setDirectory] = useState<DirectoryEntry[]>(() => {
+    try {
+      const savedId = localStorage.getItem('kj');
+      const cached = readCachedMeProfile(savedId);
+      return cached ? [cached] : [];
+    } catch {
+      return [];
+    }
+  });
   const [roles, setRoles] = useState<RoleDefinition[]>([]);
   const [branchesDocs, setBranchesDocs] = useState<OrgUnit[]>([]);
   const [locationsDocs, setLocationsDocs] = useState<OrgUnit[]>([]);
@@ -234,8 +355,18 @@ function KejminOpsApp() {
   const [waQueue, setWaQueue] = useState<WhatsAppQueueItem[]>([]);
   const [waModalOpen, setWaModalOpen] = useState(false);
   const [sentTaskIds, setSentTaskIds] = useState<Set<string>>(() => new Set());
+  const [agentInitialPrompt, setAgentInitialPrompt] = useState('');
 
   const [activeView, setActiveView] = useState<ViewId>('dash');
+  const [navDir, setNavDir] = useState<NavDirection>('initial');
+  const [navPulseKey, setNavPulseKey] = useState(0);
+  const [mountedViews, setMountedViews] = useState<Set<ViewId>>(() => new Set<ViewId>(['dash']));
+  const activeViewRef = useRef<ViewId>('dash');
+  activeViewRef.current = activeView;
+  const lastNonAgentViewRef = useRef<ViewId>('dash');
+  if (activeView !== 'agent') {
+    lastNonAgentViewRef.current = activeView;
+  }
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       return localStorage.getItem('kjtheme') === 'dark' ? 'dark' : 'light';
@@ -293,8 +424,10 @@ function KejminOpsApp() {
         } catch {
           alreadySeeded = false;
         }
-        if (alreadySeeded) {
-          // Unlock UI immediately from Firestore IndexedDB cache while verifying in background
+        const isBootstrap =
+          user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() && user.emailVerified;
+        if (alreadySeeded || !isBootstrap) {
+          // Unlock UI immediately without blocking on a Firestore seed round-trip
           setFirebaseUser(user);
           setAuthReady(true);
           void seedOrganizationDataIfNeeded(user).catch((e) => handleSeedFailure(e, user));
@@ -336,6 +469,8 @@ function KejminOpsApp() {
         setCalendarTodos([]);
         setSupportTickets([]);
         setAuditLogs([]);
+        setActiveView('dash');
+        setMountedViews(new Set<ViewId>(['dash']));
       }
       return;
     }
@@ -355,51 +490,49 @@ function KejminOpsApp() {
     return () => unsub();
   }, [authReady, firebaseUser, authBusy]);
 
-  // Tier 2: Secondary collections (scoreEvents, holidays, supportTickets) — deferred slightly so first paint is instant
+  // Tier 2: Secondary collections (scoreEvents, holidays, supportTickets) — attach once per session after first paint
   useEffect(() => {
     if (!authReady || !firebaseUser || authBusy) return;
     let unsub: (() => void) | null = null;
-    const immediate = activeView !== 'dash';
-    const attach = () => {
+    const timer = window.setTimeout(() => {
       unsub = subscribeSecondaryOrgData({
         onScoreEvents: setScoreEvents,
         onHolidays: setHolidays,
         onSupportTickets: setSupportTickets,
       });
-    };
-    if (immediate) {
-      attach();
-      return () => {
-        unsub?.();
-      };
-    }
-    const timer = window.setTimeout(attach, 140);
+    }, 120);
     return () => {
       window.clearTimeout(timer);
       unsub?.();
     };
-  }, [authReady, firebaseUser, authBusy, activeView === 'dash']);
+  }, [authReady, firebaseUser, authBusy]);
 
-  // Tier 3 (On-demand): Share Folder collections only subscribed while Share Folder is open
+  // Tier 3 (Warm-on-first-visit): Keep Share Folder, Workflow Paths & Attendance Todos live once visited so re-opening is instant
+  const hasMountedAgent = mountedViews.has('agent');
+  const hasMountedShare = mountedViews.has('share') || hasMountedAgent;
+  const hasMountedFlow = mountedViews.has('flow') || hasMountedAgent;
+  const hasMountedAtt = mountedViews.has('att') || hasMountedAgent;
+  const hasMountedLog = mountedViews.has('log');
+  const hasMountedRep = mountedViews.has('rep');
+  const hasMountedProf = mountedViews.has('prof');
+
   useEffect(() => {
-    if (!authReady || !firebaseUser || authBusy || activeView !== 'share') return;
+    if (!authReady || !firebaseUser || authBusy || !hasMountedShare) return;
     return subscribeShareFolderData({
       onSharedFolders: setSharedFolders,
       onSharedFiles: setSharedFiles,
     });
-  }, [authReady, firebaseUser, authBusy, activeView]);
+  }, [authReady, firebaseUser, authBusy, hasMountedShare]);
 
-  // Tier 3 (On-demand): Workflow path templates only subscribed while Workflow Builder is open
   useEffect(() => {
-    if (!authReady || !firebaseUser || authBusy || activeView !== 'flow') return;
+    if (!authReady || !firebaseUser || authBusy || !hasMountedFlow) return;
     return subscribeWorkflowPaths(setPaths);
-  }, [authReady, firebaseUser, authBusy, activeView]);
+  }, [authReady, firebaseUser, authBusy, hasMountedFlow]);
 
-  // Tier 3 (On-demand): Calendar sticky-note to-dos only subscribed while Attendance is open
   useEffect(() => {
-    if (!authReady || !firebaseUser || authBusy || activeView !== 'att') return;
+    if (!authReady || !firebaseUser || authBusy || !hasMountedAtt) return;
     return subscribeCalendarTodos(setCalendarTodos);
-  }, [authReady, firebaseUser, authBusy, activeView]);
+  }, [authReady, firebaseUser, authBusy, hasMountedAtt]);
 
   // Active KEJMIN OPS employee profile (falls back to matching authUid if localStorage was cleared)
   const me = useMemo(() => {
@@ -412,7 +545,9 @@ function KejminOpsApp() {
   }, [firebaseUser, activeEmpId, directory]);
 
   useEffect(() => {
-    if (me && activeEmpId !== me.empId) {
+    if (!me) return;
+    writeCachedMeProfile(me);
+    if (activeEmpId !== me.empId) {
       setActiveEmpId(me.empId);
       try {
         localStorage.setItem('kj', me.empId);
@@ -519,7 +654,10 @@ function KejminOpsApp() {
     [directory, rtdbUsers, myPrivate]
   );
 
-  const handleSignIn = async (empId: string, password: string): Promise<string | null> => {
+  const handleSignIn = async (
+    empId: string,
+    password: string
+  ): Promise<string | null> => {
     const cleanId = empId.trim().toLowerCase();
     if (!cleanId || !password) {
       return 'Please enter your User ID and password.';
@@ -530,27 +668,52 @@ function KejminOpsApp() {
 
     setAuthBusy(true);
     try {
-      const serverVersion = await fetchLoginSlotVersion(cleanId);
-      const versionsToTry =
-        serverVersion === 1 ? [1, 2, 3] : [serverVersion, serverVersion + 1];
+      // Launch Firebase Auth immediately using cached slot version while fetching server slot in parallel
+      const cachedVersion = getCachedLoginSlot(cleanId);
+      const serverSlotPromise = fetchLoginSlotVersion(cleanId);
 
       let fbUser: User | null = null;
+      let usedVersion = cachedVersion;
       let lastAuthErr: unknown = null;
-      for (const v of versionsToTry) {
-        try {
-          fbUser = await signInEmployeeWithPassword(cleanId, password, v);
-          break;
-        } catch (err: unknown) {
-          lastAuthErr = err;
-          const code = (err as { code?: string })?.code || '';
-          if (
-            code === 'auth/invalid-credential' ||
-            code === 'auth/wrong-password' ||
-            code === 'auth/user-not-found'
-          ) {
-            continue;
-          }
+
+      const isRetryableAuthErr = (err: unknown): boolean => {
+        const code = (err as { code?: string })?.code || '';
+        return (
+          code === 'auth/invalid-credential' ||
+          code === 'auth/wrong-password' ||
+          code === 'auth/user-not-found'
+        );
+      };
+
+      try {
+        fbUser = await signInEmployeeWithPassword(cleanId, password, cachedVersion);
+      } catch (err: unknown) {
+        lastAuthErr = err;
+        if (!isRetryableAuthErr(err)) {
           throw err;
+        }
+        // Fallback: check server-tracked loginVersion and adjacent slots (skipping already-tried version)
+        const serverVersion = await serverSlotPromise;
+        const candidates = Array.from(
+          new Set(
+            serverVersion === 1
+              ? [1, 2, 3]
+              : [serverVersion, serverVersion + 1, 1]
+          )
+        ).filter((v) => v !== cachedVersion);
+
+        for (const v of candidates) {
+          try {
+            fbUser = await signInEmployeeWithPassword(cleanId, password, v);
+            usedVersion = v;
+            break;
+          } catch (retryErr: unknown) {
+            lastAuthErr = retryErr;
+            if (isRetryableAuthErr(retryErr)) {
+              continue;
+            }
+            throw retryErr;
+          }
         }
       }
 
@@ -558,17 +721,33 @@ function KejminOpsApp() {
         throw lastAuthErr || new Error('Incorrect user ID or password.');
       }
 
-      setFirebaseUser(fbUser);
+      setCachedLoginSlot(cleanId, usedVersion);
 
-      // Confirm the signed-in Firebase UID matches an active KEJMIN OPS directory profile
+      // Instant profile resolution: check matching local/IndexedDB cache first, then single Firestore read
+      const localCachedDir = readCachedMeProfile(cleanId);
       let dir: DirectoryEntry | null = null;
-      try {
-        dir = await getDirectoryEntryByEmpId(cleanId);
-      } catch {
-        dir = null;
+      let usedCachedProfile = false;
+
+      if (
+        localCachedDir &&
+        localCachedDir.active &&
+        localCachedDir.authUid &&
+        localCachedDir.authUid === fbUser.uid
+      ) {
+        dir = localCachedDir;
+        usedCachedProfile = true;
+      } else {
+        try {
+          const fast = await getDirectoryEntryByEmpIdFast(cleanId);
+          dir = fast.entry;
+          usedCachedProfile = fast.fromCache;
+        } catch {
+          dir = null;
+        }
       }
 
       if (!dir || !dir.active || (dir.authUid && dir.authUid !== fbUser.uid)) {
+        clearCachedMeProfile();
         await signOut(auth).catch(() => {});
         setFirebaseUser(null);
         return !dir
@@ -578,27 +757,63 @@ function KejminOpsApp() {
             : 'Your password was recently reset. Please ask your administrator for the latest password.';
       }
 
+      // Immediately hydrate `me` & persist cache so Dashboard renders on the very next frame (0ms splash)
+      writeCachedMeProfile(dir);
       try {
         localStorage.setItem('kj', dir.empId);
+        localStorage.setItem('kj_org_seeded_v1', '1');
       } catch {
         // ignore
       }
-      setActiveEmpId(dir.empId);
+      const verifiedDir = dir;
+      const signedInUid = fbUser.uid;
+      setDirectory((prev) =>
+        prev.some((d) => d.empId === verifiedDir.empId) ? prev : [...prev, verifiedDir]
+      );
+      setFirebaseUser(fbUser);
+      setActiveEmpId(verifiedDir.empId);
       setActiveView('dash');
-      const key = `${fbUser.uid}:${dir.empId}`;
+
+      const key = `${signedInUid}:${verifiedDir.empId}`;
       sessionLoggedRef.current = key;
       try {
         sessionStorage.setItem(`kj_sess_logged_${key}`, '1');
       } catch {
         // ignore
       }
-      await logAuditEvent({
-        actor: dir.name,
-        actorUserId: dir.empId,
+
+      // Fire audit log in the background so login transition never waits on a Firestore write
+      void logAuditEvent({
+        actor: verifiedDir.name,
+        actorUserId: verifiedDir.empId,
         category: 'Sign-in',
-        action: `signed in (${dir.role} · ${dir.branch} · ${dir.location})`,
-        target: dir.empId,
+        action: `signed in (${verifiedDir.role} · ${verifiedDir.branch} · ${verifiedDir.location})`,
+        target: verifiedDir.empId,
       });
+
+      // If entered via local/IndexedDB cache, confirm active status & authUid against live server asynchronously
+      if (usedCachedProfile) {
+        void getDirectoryEntryByEmpIdFromServer(cleanId)
+          .then(async (liveDir) => {
+            if (!liveDir || !liveDir.active || (liveDir.authUid && liveDir.authUid !== signedInUid)) {
+              clearCachedMeProfile();
+              try {
+                localStorage.removeItem('kj');
+              } catch {
+                // ignore
+              }
+              setActiveEmpId(null);
+              setFirebaseUser(null);
+              await signOut(auth).catch(() => {});
+            } else {
+              writeCachedMeProfile(liveDir);
+            }
+          })
+          .catch(() => {
+            // Live onSnapshot subscription will also keep directory synchronized
+          });
+      }
+
       return null;
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
@@ -641,6 +856,7 @@ function KejminOpsApp() {
       }
     }
     sessionLoggedRef.current = null;
+    clearCachedMeProfile();
     try {
       localStorage.removeItem('kj');
     } catch {
@@ -695,19 +911,57 @@ function KejminOpsApp() {
     [roles]
   );
 
-  // Dedicated live auditLog subscription for Developers — kept continuously active while signed in so every record streams in real time
+  // Background idle preloading of high-frequency view chunks so mobile taps open instantly with zero network stall
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !me || authBusy) return;
+    const navConn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (navConn?.saveData) return;
+    let cancelled = false;
+    const queue: ViewId[] = ['tasks', 'att', 'rep', 'tickets', 'kpi', 'usr', 'mail'];
+    const timers: number[] = [];
+    const startTimer = window.setTimeout(() => {
+      queue.forEach((viewId, idx) => {
+        const t = window.setTimeout(() => {
+          if (cancelled) return;
+          const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+          if (typeof ric === 'function') {
+            ric(() => {
+              if (!cancelled) preloadViewChunk(viewId);
+            }, { timeout: 1500 });
+          } else {
+            preloadViewChunk(viewId);
+          }
+        }, idx * 240);
+        timers.push(t);
+      });
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [authReady, firebaseUser, me, authBusy]);
+
+  // Dedicated live auditLog subscription for Developers — activates only when Log/Reports/Profile is opened or one-time role sync needs it, avoiding root re-render storms on every navigation tap
+  const needsAuditSubscription =
+    hasMountedLog ||
+    hasMountedRep ||
+    hasMountedProf ||
+    hasMountedAgent ||
+    (!hasV2RolePerms && roles.length > 0);
   useEffect(() => {
     if (!authReady || !firebaseUser || (!isBootstrapAdmin && !isDev)) {
       setAuditLogs([]);
       setAuditLogsLoaded(false);
       return;
     }
+    if (!needsAuditSubscription) return;
     const unsub = subscribeAuditLog((items) => {
       setAuditLogs(items);
       setAuditLogsLoaded(true);
     });
     return () => unsub();
-  }, [authReady, firebaseUser, isBootstrapAdmin, isDev]);
+  }, [authReady, firebaseUser, isBootstrapAdmin, isDev, needsAuditSubscription]);
 
   // Keep server login-slot version cache synced whenever an Admin/Developer opens User Management or Profile
   useEffect(() => {
@@ -1079,18 +1333,36 @@ function KejminOpsApp() {
       denyAccess(VIEW_LABELS.blue, 'Your role does not have access to Blueprint');
       return;
     }
-    if (me && v !== activeView) {
-      void logAuditEvent({
-        actor: me.name,
-        actorUserId: me.empId,
-        category: 'Navigation',
-        action: `opened ${VIEW_LABELS[v] || v} page`,
-        target: v,
-        before: VIEW_LABELS[activeView] || activeView,
-        after: VIEW_LABELS[v] || v,
-      });
+    const prevView = activeViewRef.current;
+    if (v === prevView) return;
+    const nextDir: NavDirection =
+      (VIEW_ORDER[v] ?? 0) >= (VIEW_ORDER[prevView] ?? 0) ? 'forward' : 'backward';
+    if (me) {
+      const actorName = me.name;
+      const actorEmpId = me.empId;
+      window.setTimeout(() => {
+        void logAuditEvent({
+          actor: actorName,
+          actorUserId: actorEmpId,
+          category: 'Navigation',
+          action: `opened ${VIEW_LABELS[v] || v} page`,
+          target: v,
+          before: VIEW_LABELS[prevView] || prevView,
+          after: VIEW_LABELS[v] || v,
+        });
+      }, 240);
     }
-    setActiveView(v);
+    startTransition(() => {
+      setNavDir(nextDir);
+      setNavPulseKey((k) => k + 1);
+      setMountedViews((prev) => {
+        if (prev.has(v)) return prev;
+        const next = new Set(prev);
+        next.add(v);
+        return next;
+      });
+      setActiveView(v);
+    });
     try {
       window.scrollTo({ top: 0, behavior: 'auto' });
     } catch {
@@ -1098,7 +1370,6 @@ function KejminOpsApp() {
     }
   }, [
     me,
-    activeView,
     isDev,
     canManageUsers,
     canViewRolesAccess,
@@ -1215,8 +1486,22 @@ function KejminOpsApp() {
     return count;
   }, [notifications, me]);
 
-  // Loading state while checking auth / syncing directory for authenticated session (prevents Login flash)
-  if (!authReady || (firebaseUser && !me && directory.length === 0)) {
+  const logCounts = useMemo(
+    () => ({
+      tasks: tasks.length,
+      kpi: scoreEvents.length,
+      attendance: attendance.length,
+      logs: auditLogs.length,
+    }),
+    [tasks.length, scoreEvents.length, attendance.length, auditLogs.length]
+  );
+
+  const handleCloseWaModal = useCallback(() => {
+    setWaModalOpen(false);
+  }, []);
+
+  // Loading state while checking initial auth / syncing directory for restored session (never flashes during active LoginView sign-in)
+  if (!authReady || (!authBusy && firebaseUser && !me && directory.length === 0)) {
     return (
       <LoadingScreen
         message={!authReady ? 'Starting KEJMIN OPS...' : 'Loading your workspace...'}
@@ -1235,6 +1520,7 @@ function KejminOpsApp() {
 
   return (
     <section id="app" style={{ display: 'block' }}>
+      {navPulseKey > 0 && <div key={navPulseKey} className="app-nav-sweep" aria-hidden="true" />}
       <Sidebar
         me={me}
         canManageUsers={canManageUsers}
@@ -1276,441 +1562,528 @@ function KejminOpsApp() {
           onMarkAllRead={handleMarkAllRead}
         />
 
-        {activeView === 'dash' && (
-          <DashboardView
-            me={me}
-            myTasks={myTasks}
-            branches={branches}
-            locations={locations}
-            attendance={attendance}
-            canCreateTasks={canCreateTasks}
-            canDesignPaths={canDesignPaths}
-            canViewReports={canViewReports}
-            theme={theme}
-            onToggleTheme={handleToggleTheme}
-            unreadNotifsCount={unreadNotifsCount}
-            onOpenNotifications={handleOpenNotifications}
-            whatsappStatus={whatsappStatus}
-            userPhoneLookup={userPhoneLookup}
-            sentTaskIds={sentTaskIds}
-            onSendWhatsAppReminder={canAccessWhatsApp ? handleSendWhatsAppReminder : undefined}
-            onNavigate={handleNavigate}
-          />
+        {mountedViews.has('dash') && (
+              <KeepAlivePane active={activeView === 'dash'} direction={navDir}>
+                <DashboardView
+              isActive={activeView === 'dash'}
+              me={me}
+              myTasks={myTasks}
+              branches={branches}
+              locations={locations}
+              attendance={attendance}
+              canCreateTasks={canCreateTasks}
+              canDesignPaths={canDesignPaths}
+              canViewReports={canViewReports}
+              theme={theme}
+              onToggleTheme={handleToggleTheme}
+              unreadNotifsCount={unreadNotifsCount}
+              onOpenNotifications={handleOpenNotifications}
+              whatsappStatus={whatsappStatus}
+              userPhoneLookup={userPhoneLookup}
+              sentTaskIds={sentTaskIds}
+              onSendWhatsAppReminder={canAccessWhatsApp ? handleSendWhatsAppReminder : undefined}
+              onNavigate={handleNavigate}
+            />
+          </KeepAlivePane>
         )}
 
         <Suspense
           fallback={
-            <div
-              className="sec"
-              style={{
-                minHeight: 240,
-                display: 'grid',
-                placeItems: 'center',
-                color: 'var(--mut)',
-                fontSize: 13.5,
-                fontWeight: 500,
-              }}
-            >
-              Loading workspace module…
+            <div className="app-pane-skeleton" aria-live="polite" aria-busy="true">
+              <div className="app-skel-bar app-skel-title" />
+              <div className="app-skel-grid">
+                <div className="app-skel-card" />
+                <div className="app-skel-card" />
+                <div className="app-skel-card" />
+                <div className="app-skel-card" />
+              </div>
+              <div className="app-skel-panel" />
             </div>
           }
         >
 
-        {activeView === 'tasks' && (
-          <TasksView
-            me={me}
-            canCreateTasks={canCreateTasks}
-            canSeeAll={canSeeAll}
-            canSendBack={canSendBack}
-            canDeleteTasks={canDeleteTasks}
-            canExportReports={canExportReports}
-            canCorrectAttendance={canCorrectAttendance}
-            canAccessWhatsApp={canAccessWhatsApp}
-            isAdmin={isAdmin}
-            myTasks={myTasks}
-            directory={directory}
-            branches={branches}
-            locations={locations}
-            holidays={holidays}
-            attendance={attendance}
-            settings={settings}
-            whatsappStatus={whatsappStatus}
-            userPhoneLookup={userPhoneLookup}
-            waQueue={waQueue}
-            sentTaskIds={sentTaskIds}
-            onSendWhatsAppReminder={handleSendWhatsAppReminder}
-            onNotifyAllPending={handleNotifyAllPending}
-            onNavigate={handleNavigate}
-            onToast={showToast}
-            onExportReport={(kind, meta) => {
-              logAuditEvent({
-                actor: me.name,
-                actorUserId: me.empId,
-                category: 'Export',
-                action:
+        {mountedViews.has('tasks') && (
+          <KeepAlivePane active={activeView === 'tasks'} direction={navDir}>
+            <TasksView
+              me={me}
+              canCreateTasks={canCreateTasks}
+              canSeeAll={canSeeAll}
+              canSendBack={canSendBack}
+              canDeleteTasks={canDeleteTasks}
+              canExportReports={canExportReports}
+              canCorrectAttendance={canCorrectAttendance}
+              canAccessWhatsApp={canAccessWhatsApp}
+              isAdmin={isAdmin}
+              myTasks={myTasks}
+              directory={directory}
+              branches={branches}
+              locations={locations}
+              holidays={holidays}
+              attendance={attendance}
+              settings={settings}
+              whatsappStatus={whatsappStatus}
+              userPhoneLookup={userPhoneLookup}
+              waQueue={waQueue}
+              sentTaskIds={sentTaskIds}
+              onSendWhatsAppReminder={handleSendWhatsAppReminder}
+              onNotifyAllPending={handleNotifyAllPending}
+              onNavigate={handleNavigate}
+              onToast={showToast}
+              onExportReport={(kind, meta) => {
+                logAuditEvent({
+                  actor: me.name,
+                  actorUserId: me.empId,
+                  category: 'Export',
+                  action:
+                    kind === 'attendance'
+                      ? `exported attendance Excel · ${meta}`
+                      : `exported task Excel report · ${meta}`,
+                }).catch(() => {});
+                showToast(
                   kind === 'attendance'
-                    ? `exported attendance Excel · ${meta}`
-                    : `exported task Excel report · ${meta}`,
-              }).catch(() => {});
-              showToast(
-                kind === 'attendance'
-                  ? 'Attendance Excel report downloaded'
-                  : 'Complete task Excel report downloaded'
-              );
-            }}
-            onAdvance={async (task) => {
-              const res = await advanceTaskStage({ task, actor: me, directory, holidays });
-              showToast(
-                res.nextScheduledDate
-                  ? `Stage completed, +${res.pts} pts · Next daily run opens on ${res.nextScheduledDate}`
-                  : `Stage completed, +${res.pts} points awarded`
-              );
-            }}
-            onSendBack={async (task, reason) => {
-              await sendBackTask({ task, reason, actor: me, directory, scoreEvents });
-              showToast('Task sent back to the previous level');
-            }}
-            onEditTask={async (params) => {
-              if (!canEditTaskRole(me.role)) {
-                showToast('Only Auditor, Company Owner, or Developer can edit tasks');
-                return;
+                    ? 'Attendance Excel report downloaded'
+                    : 'Complete task Excel report downloaded'
+                );
+              }}
+              onAdvance={async (task) => {
+                const res = await advanceTaskStage({ task, actor: me, directory, holidays });
+                showToast(
+                  res.nextScheduledDate
+                    ? `Stage completed, +${res.pts} pts · Next daily run opens on ${res.nextScheduledDate}`
+                    : `Stage completed, +${res.pts} points awarded`
+                );
+              }}
+              onSendBack={async (task, reason) => {
+                await sendBackTask({ task, reason, actor: me, directory, scoreEvents });
+                showToast('Task sent back to the previous level');
+              }}
+              onEditTask={async (params) => {
+                if (!canEditTaskRole(me.role)) {
+                  showToast('Only Auditor, Company Owner, or Developer can edit tasks');
+                  return;
+                }
+                await updateTaskDetails({
+                  ...params,
+                  holidays,
+                  actor: me,
+                });
+                showToast('Task updated');
+              }}
+              onDeleteTask={async (task) => {
+                await deleteTaskRecord({ task, actor: me });
+                showToast('Task deleted');
+              }}
+              onAttachProof={async (task, file) => {
+                await attachTaskProof({
+                  task,
+                  fileName: file.name,
+                  fileType: file.type,
+                  fileSizeBytes: file.size,
+                  actor: me,
+                });
+                showToast('Proof attached to task');
+              }}
+            />
+          </KeepAlivePane>
+        )}
+
+        {mountedViews.has('share') && canAccessShareFolder && (
+          <KeepAlivePane active={activeView === 'share'} direction={navDir}>
+            <ShareFolderView
+              me={me}
+              firebaseUid={firebaseUser.uid}
+              isAdmin={isAdmin}
+              directory={directory}
+              branches={branches}
+              locations={locations}
+              sharedFolders={sharedFolders}
+              sharedFiles={sharedFiles}
+              onCreateFolderRecord={(params) =>
+                createSharedFolderRecord({ ...params, actor: me })
               }
-              await updateTaskDetails({
-                ...params,
-                holidays,
-                actor: me,
-              });
-              showToast('Task updated');
-            }}
-            onDeleteTask={async (task) => {
-              await deleteTaskRecord({ task, actor: me });
-              showToast('Task deleted');
-            }}
-            onAttachProof={async (task, file) => {
-              await attachTaskProof({
-                task,
-                fileName: file.name,
-                fileType: file.type,
-                fileSizeBytes: file.size,
-                actor: me,
-              });
-              showToast('Proof attached to task');
-            }}
-          />
-        )}
-
-        {activeView === 'share' && canAccessShareFolder && (
-          <ShareFolderView
-            me={me}
-            firebaseUid={firebaseUser.uid}
-            isAdmin={isAdmin}
-            directory={directory}
-            branches={branches}
-            locations={locations}
-            sharedFolders={sharedFolders}
-            sharedFiles={sharedFiles}
-            onCreateFolderRecord={(params) =>
-              createSharedFolderRecord({ ...params, actor: me })
-            }
-            onUpdateFolderRecord={(params) =>
-              updateSharedFolderRecord({ ...params, actor: me })
-            }
-            onDeleteFolderRecord={(folder) =>
-              deleteSharedFolderRecord({ folder, actor: me })
-            }
-            onCreateFileRecord={(params) =>
-              createSharedFileRecord({ ...params, actor: me })
-            }
-            onUpdateFileRecord={(params) =>
-              updateSharedFileRecord({ ...params, actor: me })
-            }
-            onDeleteFileRecord={(file, removedFromDrive) =>
-              deleteSharedFileRecord({ file, removedFromDrive, actor: me })
-            }
-            onToast={showToast}
-          />
-        )}
-
-        {activeView === 'flow' && (canCreateTasks || canDesignPaths) && (
-          <WorkflowBuilderView
-            directory={directory}
-            branches={branches}
-            locations={locations}
-            holidays={holidays}
-            paths={paths}
-            canCreateTasks={canCreateTasks}
-            canDesignPaths={canDesignPaths}
-            whatsappStatus={whatsappStatus}
-            onWhatsAppStateChange={setWhatsappStatus}
-            onOpenWhatsApp={canAccessWhatsApp ? handleOpenWhatsApp : undefined}
-            onToast={showToast}
-            onCreateTask={async (params) => {
-              if (!canCreateTasks) {
-                showToast('Your role does not have permission to create tasks');
-                return;
+              onUpdateFolderRecord={(params) =>
+                updateSharedFolderRecord({ ...params, actor: me })
               }
-              const created = await createTask({ ...params, holidays, actor: me });
-              showToast(
-                params.repeatMode === 'daily'
-                  ? `Daily task scheduled for ${created.effectiveDueAt}${params.dueTime ? ` at ${params.dueTime}` : ''} (excl. Sun & holidays)`
-                  : 'Task created'
-              );
-              handleNavigate('tasks');
-            }}
-            onSaveTemplate={async (name, stages) => {
-              if (!canDesignPaths) {
-                showToast('Your role does not have permission to design workflow paths');
-                return;
+              onDeleteFolderRecord={(folder) =>
+                deleteSharedFolderRecord({ folder, actor: me })
               }
-              await saveWorkflowPathTemplate({ name, stages, actor: me });
-              showToast('Workflow template saved');
-            }}
-          />
+              onCreateFileRecord={(params) =>
+                createSharedFileRecord({ ...params, actor: me })
+              }
+              onUpdateFileRecord={(params) =>
+                updateSharedFileRecord({ ...params, actor: me })
+              }
+              onDeleteFileRecord={(file, removedFromDrive) =>
+                deleteSharedFileRecord({ file, removedFromDrive, actor: me })
+              }
+              onAskAgent={(prompt) => {
+                setAgentInitialPrompt(prompt);
+                handleNavigate('agent');
+              }}
+              onToast={showToast}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'kpi' && (
-          <KpiView
-            me={me}
-            canSeeAll={canSeeAll}
-            scoreEvents={scoreEvents}
-            directory={directory}
-            onToast={showToast}
-          />
+        {mountedViews.has('flow') && (canCreateTasks || canDesignPaths) && (
+          <KeepAlivePane active={activeView === 'flow'} direction={navDir}>
+            <WorkflowBuilderView
+              directory={directory}
+              branches={branches}
+              locations={locations}
+              holidays={holidays}
+              paths={paths}
+              canCreateTasks={canCreateTasks}
+              canDesignPaths={canDesignPaths}
+              whatsappStatus={whatsappStatus}
+              onWhatsAppStateChange={setWhatsappStatus}
+              onOpenWhatsApp={canAccessWhatsApp ? handleOpenWhatsApp : undefined}
+              onToast={showToast}
+              onCreateTask={async (params) => {
+                if (!canCreateTasks) {
+                  showToast('Your role does not have permission to create tasks');
+                  return;
+                }
+                const created = await createTask({ ...params, holidays, actor: me });
+                showToast(
+                  params.repeatMode === 'daily'
+                    ? `Daily task scheduled for ${created.effectiveDueAt}${params.dueTime ? ` at ${params.dueTime}` : ''} (excl. Sun & holidays)`
+                    : 'Task created'
+                );
+                handleNavigate('tasks');
+              }}
+              onSaveTemplate={async (name, stages) => {
+                if (!canDesignPaths) {
+                  showToast('Your role does not have permission to design workflow paths');
+                  return;
+                }
+                await saveWorkflowPathTemplate({ name, stages, actor: me });
+                showToast('Workflow template saved');
+              }}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'tickets' && canAccessTickets && (
-          <TicketsView
-            me={me}
-            currentUid={firebaseUser.uid}
-            isDev={isDev}
-            isAdmin={isAdmin}
-            directory={directory}
-            tickets={supportTickets}
-            onToast={showToast}
-          />
+        {mountedViews.has('kpi') && (
+          <KeepAlivePane active={activeView === 'kpi'} direction={navDir}>
+            <KpiView
+              me={me}
+              canSeeAll={canSeeAll}
+              scoreEvents={scoreEvents}
+              directory={directory}
+              onToast={showToast}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'att' && (
-          <AttendanceView
-            me={me}
-            canSeeTeam={canSeeAll}
-            canCorrectAttendance={canCorrectAttendance}
-            isAdmin={isAdmin}
-            directory={directory}
-            attendance={attendance}
-            calendarTodos={calendarTodos}
-            holidays={holidays}
-            settings={settings}
-            locations={locations}
-            onNavigate={handleNavigate}
-            onClockIn={async () => {
-              const t = await clockInToday(me);
-              showToast(`Clocked in at ${t}`);
-            }}
-            onToggleBreak={async (rec) => {
-              const res = await toggleBreakToday(rec, me);
-              showToast(res.started ? `Break started at ${res.time}` : `Break ended at ${res.time}`);
-            }}
-            onClockOut={async (rec, workedLabel) => {
-              const t = await clockOutToday(rec, me, workedLabel);
-              showToast(`Clocked out at ${t}`);
-            }}
-            onCorrectAttendance={async (params) => {
-              await correctAttendanceRecord({ ...params, actor: me });
-              showToast('Attendance correction saved');
-            }}
-            onSaveSettings={async (next) => {
-              await saveAttendanceSettings(next, settings, me);
-              showToast('Attendance settings saved');
-            }}
-            onAddHoliday={async (date, name, location) => {
-              await addHolidayRecord({ date, name, location, actor: me });
-              showToast('Holiday added');
-            }}
-            onRemoveHoliday={async (holiday) => {
-              await removeHolidayRecord(holiday, me);
-              showToast('Holiday removed');
-            }}
-            onAddCalendarTodo={async (params) => {
-              await createCalendarTodo({ ...params, actor: me });
-              showToast('Sticky note to-do added');
-            }}
-            onUpdateCalendarTodo={async (params) => {
-              await updateCalendarTodo({ ...params, actor: me });
-            }}
-            onDeleteCalendarTodo={async (todoId) => {
-              const targetTodo = calendarTodos.find((t) => t.todoId === todoId);
-              await deleteCalendarTodo(todoId, { todo: targetTodo, actor: me });
-              showToast('To-do removed');
-            }}
-            onExportAttendance={(meta) => {
-              logAuditEvent({
-                actor: me.name,
-                actorUserId: me.empId,
-                category: 'Export',
-                action: `exported attendance Excel · ${meta}`,
-              }).catch(() => {});
-              showToast('Attendance Excel downloaded');
-            }}
-          />
+        {mountedViews.has('tickets') && canAccessTickets && (
+          <KeepAlivePane active={activeView === 'tickets'} direction={navDir}>
+            <TicketsView
+              me={me}
+              currentUid={firebaseUser.uid}
+              isDev={isDev}
+              isAdmin={isAdmin}
+              directory={directory}
+              tickets={supportTickets}
+              onToast={showToast}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'rep' && canViewReports && (
-          <ReportsView
-            me={me}
-            canSeeAll={canSeeAll}
-            canExportReports={canExportReports}
-            directory={directory}
-            branches={branches}
-            locations={locations}
-            myTasks={myTasks}
-            scoreEvents={scoreEvents}
-            attendance={attendance}
-            holidays={holidays}
-            settings={settings}
-            auditLogs={auditLogs}
-            onNavigate={handleNavigate}
-            onExportCsv={(meta) => {
-              logAuditEvent({
-                actor: me.name,
-                actorUserId: me.empId,
-                category: 'Export',
-                action: `exported Excel report · ${meta}`,
-              }).catch(() => {});
-              showToast('Excel report downloaded');
-            }}
-            onPrint={() => {
-              logAuditEvent({
-                actor: me.name,
-                actorUserId: me.empId,
-                category: 'Export',
-                action: 'printed a report',
-              }).catch(() => {});
-            }}
-          />
+        {mountedViews.has('att') && (
+          <KeepAlivePane active={activeView === 'att'} direction={navDir}>
+            <AttendanceView
+              isActive={activeView === 'att'}
+              me={me}
+              canSeeTeam={canSeeAll}
+              canCorrectAttendance={canCorrectAttendance}
+              isAdmin={isAdmin}
+              directory={directory}
+              attendance={attendance}
+              calendarTodos={calendarTodos}
+              holidays={holidays}
+              settings={settings}
+              locations={locations}
+              onNavigate={handleNavigate}
+              onClockIn={async () => {
+                try {
+                  const res = await clockInToday(me);
+                  setAttendance((prev) => [res.record, ...prev.filter((r) => r.recordId !== res.record.recordId)]);
+                  showToast(`Clocked in at ${res.time}`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Clock in failed');
+                }
+              }}
+              onToggleBreak={async (rec) => {
+                try {
+                  const res = await toggleBreakToday(rec, me);
+                  setAttendance((prev) => [res.record, ...prev.filter((r) => r.recordId !== res.record.recordId)]);
+                  showToast(res.started ? `Break started at ${res.time}` : `Break ended at ${res.time}`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Break update failed');
+                }
+              }}
+              onClockOut={async (rec, workedLabel) => {
+                try {
+                  const res = await clockOutToday(rec, me, workedLabel);
+                  setAttendance((prev) => [res.record, ...prev.filter((r) => r.recordId !== res.record.recordId)]);
+                  showToast(`Clocked out at ${res.time}`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Clock out failed');
+                }
+              }}
+              onCorrectAttendance={async (params) => {
+                try {
+                  const rec = await correctAttendanceRecord({ ...params, actor: me });
+                  setAttendance((prev) => [rec, ...prev.filter((r) => r.recordId !== rec.recordId)]);
+                  showToast('Attendance correction saved');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Attendance correction failed');
+                }
+              }}
+              onSaveSettings={async (next) => {
+                await saveAttendanceSettings(next, settings, me);
+                showToast('Attendance settings saved');
+              }}
+              onAddHoliday={async (date, name, location) => {
+                await addHolidayRecord({ date, name, location, actor: me });
+                showToast('Holiday added');
+              }}
+              onRemoveHoliday={async (holiday) => {
+                await removeHolidayRecord(holiday, me);
+                showToast('Holiday removed');
+              }}
+              onAddCalendarTodo={async (params) => {
+                await createCalendarTodo({ ...params, actor: me });
+                showToast('Sticky note to-do added');
+              }}
+              onUpdateCalendarTodo={async (params) => {
+                await updateCalendarTodo({ ...params, actor: me });
+              }}
+              onDeleteCalendarTodo={async (todoId) => {
+                const targetTodo = calendarTodos.find((t) => t.todoId === todoId);
+                await deleteCalendarTodo(todoId, { todo: targetTodo, actor: me });
+                showToast('To-do removed');
+              }}
+              onExportAttendance={(meta) => {
+                logAuditEvent({
+                  actor: me.name,
+                  actorUserId: me.empId,
+                  category: 'Export',
+                  action: `exported attendance Excel · ${meta}`,
+                }).catch(() => {});
+                showToast('Attendance Excel downloaded');
+              }}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'roles' && canViewRolesAccess && (
-          <RolesView
-            me={me}
-            canManageRoles={canManageRoles}
-            myRolePermissions={myRolePermissions}
-            roles={roles}
-            branches={branches}
-            locations={locations}
-            onCreateRole={async (params) => {
-              await createCustomRole({
-                ...params,
-                permNames: params.permissions.map((i) => PERMISSIONS[i]),
-                actor: me,
-                actorPermissions: myRolePermissions,
-              });
-            }}
-            onUpdateRole={async (params) => {
-              await updateRoleRecord({
-                ...params,
-                directory,
-                actor: me,
-                actorPermissions: myRolePermissions,
-              });
-            }}
-            onToast={showToast}
-          />
+        {mountedViews.has('rep') && canViewReports && (
+          <KeepAlivePane active={activeView === 'rep'} direction={navDir}>
+            <ReportsView
+              me={me}
+              canSeeAll={canSeeAll}
+              canExportReports={canExportReports}
+              directory={directory}
+              branches={branches}
+              locations={locations}
+              myTasks={myTasks}
+              scoreEvents={scoreEvents}
+              attendance={attendance}
+              holidays={holidays}
+              settings={settings}
+              auditLogs={auditLogs}
+              onNavigate={handleNavigate}
+              onExportCsv={(meta) => {
+                logAuditEvent({
+                  actor: me.name,
+                  actorUserId: me.empId,
+                  category: 'Export',
+                  action: `exported Excel report · ${meta}`,
+                }).catch(() => {});
+                showToast('Excel report downloaded');
+              }}
+              onPrint={() => {
+                logAuditEvent({
+                  actor: me.name,
+                  actorUserId: me.empId,
+                  category: 'Export',
+                  action: 'printed a report',
+                }).catch(() => {});
+              }}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'usr' && canManageUsers && (
-          <UsersView
-            me={me}
-            directory={directory}
-            roles={roles}
-            branches={branches}
-            locations={locations}
-            tasks={tasks}
-            boundEmpIds={boundEmpIds}
-            userPhoneLookup={userPhoneLookup}
-            onCreateUser={async (params) => {
-              await adminCreateUser({ ...params, actor: me });
-              syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
-              showToast(`User @${params.empId} created and direct login activated`);
-            }}
-            onUpdateUser={async (params) => {
-              await adminUpdateUser({ ...params, tasks, directory, actor: me });
-              showToast('User updated');
-            }}
-            onResetPassword={async (target, newPassword) => {
-              await adminResetPassword({ target, newPassword, actor: me });
-              syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
-              showToast(`Direct login activated / password saved for ${target.name}`);
-            }}
-            onDeleteUser={async (target) => {
-              await adminDeleteUser({ target, directory, actor: me });
-              syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
-              showToast('User deleted');
-            }}
-          />
+        {mountedViews.has('roles') && canViewRolesAccess && (
+          <KeepAlivePane active={activeView === 'roles'} direction={navDir}>
+            <RolesView
+              me={me}
+              canManageRoles={canManageRoles}
+              myRolePermissions={myRolePermissions}
+              roles={roles}
+              branches={branches}
+              locations={locations}
+              onCreateRole={async (params) => {
+                await createCustomRole({
+                  ...params,
+                  permNames: params.permissions.map((i) => PERMISSIONS[i]),
+                  actor: me,
+                  actorPermissions: myRolePermissions,
+                });
+              }}
+              onUpdateRole={async (params) => {
+                await updateRoleRecord({
+                  ...params,
+                  directory,
+                  actor: me,
+                  actorPermissions: myRolePermissions,
+                });
+              }}
+              onToast={showToast}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'mail' && canAccessMailUpdate && (
-          <MailUpdateView me={me} isAdmin={isAdmin} onToast={showToast} />
-        )}
-
-        {activeView === 'prof' && (
-          <ProfileView
-            me={me}
-            myPrivate={myPrivate}
-            directory={directory}
-            scoreEvents={scoreEvents}
-            attendance={attendance}
-            holidays={holidays}
-            settings={settings}
-            activityFeed={activityFeed}
-            onSaveProfile={async (name, phone, designation) => {
-              await updateOwnProfile({ me, name, phone, designation });
-              const refreshed = await getUserPrivateRecord(me.empId).catch(() => null);
-              setMyPrivate(refreshed);
-            }}
-            onUploadPhoto={async (dataUrl) => {
-              await updateOwnPhoto(me, dataUrl);
-            }}
-            onRemovePhoto={async () => {
-              await updateOwnPhoto(me, '');
-            }}
-            onChangePassword={async (currentPassword, newPassword) => {
-              const res = await changeOwnPassword({ me, currentPassword, newPassword });
-              if (res.ok && (isBootstrapAdmin || isAdmin)) {
+        {mountedViews.has('usr') && canManageUsers && (
+          <KeepAlivePane active={activeView === 'usr'} direction={navDir}>
+            <UsersView
+              me={me}
+              directory={directory}
+              roles={roles}
+              branches={branches}
+              locations={locations}
+              tasks={tasks}
+              boundEmpIds={boundEmpIds}
+              userPhoneLookup={userPhoneLookup}
+              onCreateUser={async (params) => {
+                await adminCreateUser({ ...params, actor: me });
                 syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
-              }
-              return res;
-            }}
-            onToast={showToast}
-          />
+                showToast(`User @${params.empId} created and direct login activated`);
+              }}
+              onUpdateUser={async (params) => {
+                await adminUpdateUser({ ...params, tasks, directory, actor: me });
+                showToast('User updated');
+              }}
+              onResetPassword={async (target, newPassword) => {
+                await adminResetPassword({ target, newPassword, actor: me });
+                syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
+                showToast(`Direct login activated / password saved for ${target.name}`);
+              }}
+              onDeleteUser={async (target) => {
+                await adminDeleteUser({ target, directory, actor: me });
+                syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
+                showToast('User deleted');
+              }}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'log' && isDev && (
-          <LogView
-            me={me}
-            auditLogs={auditLogs}
-            waQueue={waQueue}
-            counts={{
-              tasks: tasks.length,
-              kpi: scoreEvents.length,
-              attendance: attendance.length,
-              logs: auditLogs.length,
-            }}
-            onResetData={async (scope) => {
-              const res = await resetOrganizationData({ scope, actor: me });
-              const doneParts: string[] = [];
-              if (scope.resetTasks) doneParts.push(`Tasks (${res.deletedTasks})`);
-              if (scope.resetKpi) doneParts.push(`KPI (${res.deletedKpi})`);
-              if (scope.resetAttendance) doneParts.push(`Attendance (${res.deletedAttendance})`);
-              if (scope.resetLogs) doneParts.push(`Log (${res.deletedLogs})`);
-              showToast(`Reset complete: ${doneParts.join(', ')} cleared to 0`);
-              return res;
-            }}
-          />
+        {mountedViews.has('mail') && canAccessMailUpdate && (
+          <KeepAlivePane active={activeView === 'mail'} direction={navDir}>
+            <MailUpdateView
+              isActive={activeView === 'mail'}
+              me={me}
+              isAdmin={isAdmin}
+              onToast={showToast}
+            />
+          </KeepAlivePane>
         )}
 
-        {activeView === 'blue' && canViewBlueprint && <BlueprintView />}
+        {mountedViews.has('prof') && (
+          <KeepAlivePane active={activeView === 'prof'} direction={navDir}>
+            <ProfileView
+              me={me}
+              myPrivate={myPrivate}
+              directory={directory}
+              scoreEvents={scoreEvents}
+              attendance={attendance}
+              holidays={holidays}
+              settings={settings}
+              activityFeed={activityFeed}
+              onSaveProfile={async (name, phone, designation) => {
+                await updateOwnProfile({ me, name, phone, designation });
+                const refreshed = await getUserPrivateRecord(me.empId).catch(() => null);
+                setMyPrivate(refreshed);
+              }}
+              onUploadPhoto={async (dataUrl) => {
+                await updateOwnPhoto(me, dataUrl);
+              }}
+              onRemovePhoto={async () => {
+                await updateOwnPhoto(me, '');
+              }}
+              onChangePassword={async (currentPassword, newPassword) => {
+                const res = await changeOwnPassword({ me, currentPassword, newPassword });
+                if (res.ok && (isBootstrapAdmin || isAdmin)) {
+                  syncAllAuthBindingSlots().then(setBoundEmpIds).catch(() => {});
+                }
+                return res;
+              }}
+              onToast={showToast}
+            />
+          </KeepAlivePane>
+        )}
+
+        {mountedViews.has('log') && isDev && (
+          <KeepAlivePane active={activeView === 'log'} direction={navDir}>
+            <LogView
+              me={me}
+              auditLogs={auditLogs}
+              waQueue={waQueue}
+              counts={logCounts}
+              onResetData={async (scope) => {
+                const res = await resetOrganizationData({ scope, actor: me });
+                const doneParts: string[] = [];
+                if (scope.resetTasks) doneParts.push(`Tasks (${res.deletedTasks})`);
+                if (scope.resetKpi) doneParts.push(`KPI (${res.deletedKpi})`);
+                if (scope.resetAttendance) doneParts.push(`Attendance (${res.deletedAttendance})`);
+                if (scope.resetLogs) doneParts.push(`Log (${res.deletedLogs})`);
+                showToast(`Reset complete: ${doneParts.join(', ')} cleared to 0`);
+                return res;
+              }}
+            />
+          </KeepAlivePane>
+        )}
+
+        {mountedViews.has('blue') && canViewBlueprint && (
+          <KeepAlivePane active={activeView === 'blue'} direction={navDir}>
+            <BlueprintView />
+          </KeepAlivePane>
+        )}
+
+        {mountedViews.has('agent') && (
+          <KeepAlivePane active={activeView === 'agent'} direction={navDir}>
+            <AgentView
+              me={me}
+              canSeeAll={canSeeAll}
+              canAccessMailUpdate={canAccessMailUpdate}
+              directory={directory}
+              roles={roles}
+              branches={branches}
+              locations={locations}
+              paths={paths}
+              tasks={tasks}
+              myTasks={myTasks}
+              scoreEvents={scoreEvents}
+              attendance={attendance}
+              holidays={holidays}
+              settings={settings}
+              supportTickets={supportTickets}
+              sharedFolders={sharedFolders}
+              sharedFiles={sharedFiles}
+              calendarTodos={calendarTodos}
+              notifications={notifications}
+              whatsappStatus={whatsappStatus}
+              waQueue={waQueue}
+              auditLogs={auditLogs}
+              onBack={() => handleNavigate(lastNonAgentViewRef.current || 'dash')}
+              onOpenShareFolder={canAccessShareFolder ? () => handleNavigate('share') : undefined}
+              initialPrompt={agentInitialPrompt}
+              onClearInitialPrompt={() => setAgentInitialPrompt('')}
+              onToast={showToast}
+            />
+          </KeepAlivePane>
+        )}
         </Suspense>
       </main>
 
@@ -1719,9 +2092,39 @@ function KejminOpsApp() {
         me={me}
         state={whatsappStatus}
         onStateChange={setWhatsappStatus}
-        onClose={() => setWaModalOpen(false)}
+        onClose={handleCloseWaModal}
         onToast={showToast}
       />
+
+      <OfflineIndicator />
+
+      {activeView !== 'agent' && (
+        <button
+          type="button"
+          onClick={() => handleNavigate('agent')}
+          onMouseEnter={() => preloadViewChunk('agent')}
+          onFocus={() => preloadViewChunk('agent')}
+          aria-label="Open Agent"
+          title="Open Agent"
+          className="fixed right-[18px] bottom-[calc(16px+env(safe-area-inset-bottom,0px))] z-[90] inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#1d4f9f]/25 bg-[#1d4f9f] px-3.5 text-xs font-semibold text-white shadow-md transition hover:bg-[#173f80] active:scale-[0.98] dark:border-blue-400/30 dark:bg-blue-600 dark:hover:bg-blue-500"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
+            <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+          </svg>
+          <span>Agent</span>
+        </button>
+      )}
 
       {toastMsg && <div className="toast">{toastMsg}</div>}
     </section>

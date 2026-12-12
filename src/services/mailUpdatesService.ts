@@ -8,8 +8,6 @@ import {
 import { auth, rtdb, RTDB_URL, storage } from '../firebase';
 import {
   ClassifiedMailItem,
-  MailAiChatResponse,
-  MailAiQuickPeekResponse,
   MailAttachmentItem,
   MailBriefingSummary,
   MailDepartment,
@@ -1425,100 +1423,6 @@ export function parseMailPromptIntent(rawQuery: string): MailPromptIntent {
     return 'mail_updates';
   }
   return 'custom';
-}
-
-// ===== Server-Side Gemini AI Client Helpers =====
-
-async function getVerifiedBearerHeader(): Promise<Record<string, string>> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Please sign in with an authorized KEJMIN OPS account to use KEJMIN AI.');
-  }
-  const idToken = await user.getIdToken();
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${idToken}`,
-  };
-}
-
-function serializeEmailsForAi(items: ClassifiedMailItem[]) {
-  return items.slice(0, 80).map((item) => ({
-    id: item.id,
-    direction: item.direction,
-    isDraft: item.isDraft,
-    senderName: item.senderName,
-    senderEmail: item.senderEmail,
-    recipient: item.recipient || '',
-    subject: item.subject,
-    receivedAt: item.receivedAt,
-    department: item.department,
-    urgent: item.urgent,
-    spam: item.spam,
-    refMetric: item.refMetric,
-    summary: item.summary,
-    actionRequired: item.actionRequired,
-    attachments: item.attachments,
-    rawBody: item.rawBody,
-  }));
-}
-
-export async function askKejminMailAi(params: {
-  question: string;
-  mode: 'ask' | 'analyze';
-  dateStr: string;
-  items: ClassifiedMailItem[];
-}): Promise<MailAiChatResponse> {
-  const headers = await getVerifiedBearerHeader();
-  const res = await fetch('/api/mail-ai/ask', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      question: params.question,
-      mode: params.mode,
-      dateStr: params.dateStr,
-      emails: serializeEmailsForAi(params.items),
-    }),
-  });
-
-  const payload = (await res.json().catch(() => ({}))) as { error?: string } & Partial<MailAiChatResponse>;
-  if (!res.ok) {
-    throw new Error(payload.error || `KEJMIN AI request failed (${res.status}).`);
-  }
-  return {
-    title: payload.title || 'KEJMIN AI Intelligence',
-    answer: payload.answer || '',
-    highlights: Array.isArray(payload.highlights) ? payload.highlights : [],
-    actionItems: Array.isArray(payload.actionItems) ? payload.actionItems : [],
-    matchedIds: Array.isArray(payload.matchedIds) ? payload.matchedIds : [],
-    extracted: payload.extracted,
-  };
-}
-
-export async function generateQuickPeekAiBrief(params: {
-  dateStr: string;
-  items: ClassifiedMailItem[];
-}): Promise<MailAiQuickPeekResponse> {
-  const headers = await getVerifiedBearerHeader();
-  const res = await fetch('/api/mail-ai/brief', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      dateStr: params.dateStr,
-      emails: serializeEmailsForAi(params.items.filter((i) => !i.spam)),
-    }),
-  });
-
-  const payload = (await res.json().catch(() => ({}))) as { error?: string } & Partial<MailAiQuickPeekResponse>;
-  if (!res.ok) {
-    throw new Error(payload.error || `KEJMIN AI executive brief failed (${res.status}).`);
-  }
-  return {
-    headline: payload.headline || `Executive Brief for ${params.dateStr} (IST)`,
-    urgentDecisions: Array.isArray(payload.urgentDecisions) ? payload.urgentDecisions : [],
-    dispatchAndDeals: Array.isArray(payload.dispatchAndDeals) ? payload.dispatchAndDeals : [],
-    financeUpdates: Array.isArray(payload.financeUpdates) ? payload.financeUpdates : [],
-    executiveShareText: payload.executiveShareText || '',
-  };
 }
 
 // ===== Live Gmail Drafts Extraction (gmail.readonly) =====

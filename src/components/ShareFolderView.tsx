@@ -1,15 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { auth } from '../firebase';
 import {
   downloadCompanyDriveFile,
-  fetchCompanyDriveFileBlob,
 } from '../services/driveService';
 import {
   buildShareStoragePath,
   deleteFirebaseStorageFile,
   downloadFirebaseStorageFile,
   fetchFirebaseStorageBlob,
-  FIREBASE_STORAGE_RULES_TEXT,
   FirebaseStorageSetupError,
   formatFileSize,
   getCachedFileBlob,
@@ -20,7 +19,6 @@ import {
   invalidateCachedFileBlob,
   isFirebaseStoragePath,
   isSafeHttpUrl,
-  prefetchFirebaseStorageFile,
   replaceFirebaseStorageFile,
   uploadFileToFirebaseStorage,
 } from '../services/firebaseStorageService';
@@ -34,7 +32,6 @@ import {
 } from '../types';
 import { logAuditEvent } from '../services/firestoreService';
 import { randomId } from '../utils/crypto';
-import { describeFileType, DriveSvg, FileTypeSvg, FolderSvg } from './ShareExplorerIcons';
 
 interface ShareFolderViewProps {
   me: DirectoryEntry;
@@ -103,16 +100,8 @@ interface ShareFolderViewProps {
   }) => Promise<void>;
   onDeleteFileRecord: (file: SharedFileDoc, removedFromDrive: boolean) => Promise<void>;
   onToast: (msg: string) => void;
+  onAskAgent?: (initialPrompt: string) => void;
 }
-
-const ACCESS_LABELS: Record<ShareAccessScope, string> = {
-  all: 'All team',
-  branch: 'Branch only',
-  location: 'Location only',
-  selected: 'Selected staff',
-};
-
-const STORAGE_VAULT_SELECT_ID = '__firebase_vault_root__';
 
 interface ParsedSheetPreview {
   name: string;
@@ -120,47 +109,191 @@ interface ParsedSheetPreview {
   totalRows: number;
 }
 
-type SortColumn = 'name' | 'modified' | 'type' | 'sizeBytes';
-type SortDirection = 'asc' | 'desc';
+type SortField = 'name' | 'date' | 'size';
+type SortDir = 'asc' | 'desc';
 
-type SelectedEntity =
-  | { kind: 'vault' }
-  | { kind: 'folder'; id: string }
-  | { kind: 'file'; id: string };
+interface QueuedUploadItem {
+  file: File;
+  relativePath: string;
+}
 
-type ExplorerFlyout =
-  | { kind: 'sort'; x: number; y: number }
-  | { kind: 'view'; x: number; y: number }
-  | { kind: 'item'; x: number; y: number; entity: SelectedEntity }
-  | { kind: 'blank'; x: number; y: number };
+interface ExtractedUploadPayload {
+  files: QueuedUploadItem[];
+  folders: string[];
+}
 
-function formatDateFromTs(ts?: { toDate: () => Date }): string {
+function normalizeRelativePath(raw: string): string {
+  return raw
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
+    .join('/');
+}
+
+async function traverseFileTree(
+  item: FileSystemEntry,
+  parentPath = ''
+): Promise<ExtractedUploadPayload> {
+  const files: QueuedUploadItem[] = [];
+  const folders: string[] = [];
+
+  if (item.isFile) {
+    try {
+      const file = await new Promise<File>((resolve, reject) => {
+        (item as FileSystemFileEntry).file(resolve, reject);
+      });
+      const relativePath = normalizeRelativePath(parentPath ? `${parentPath}/${file.name}` : file.name);
+      if (relativePath) {
+        files.push({ file, relativePath });
+      }
+    } catch {
+      // Ignore unreadable file entries
+    }
+  } else if (item.isDirectory) {
+    const dirPath = normalizeRelativePath(parentPath ? `${parentPath}/${item.name}` : item.name);
+    if (dirPath) {
+      folders.push(dirPath);
+    }
+    const dirReader = (item as FileSystemDirectoryEntry).createReader();
+    const readAllEntries = async (): Promise<FileSystemEntry[]> => {
+      const entries: FileSystemEntry[] = [];
+      try {
+        let batch = await new Promise<FileSystemEntry[]>((res, rej) =>
+          dirReader.readEntries(res, rej)
+        );
+        while (batch.length > 0) {
+          entries.push(...batch);
+          batch = await new Promise<FileSystemEntry[]>((res, rej) =>
+            dirReader.readEntries(res, rej)
+          );
+        }
+      } catch {
+        // Ignore read errors
+      }
+      return entries;
+    };
+    const entries = await readAllEntries();
+    for (const entry of entries) {
+      const sub = await traverseFileTree(entry, dirPath);
+      files.push(...sub.files);
+      folders.push(...sub.folders);
+    }
+  }
+
+  return { files, folders };
+}
+
+function extractFromFileList(fileList: FileList | File[]): ExtractedUploadPayload {
+  const files: QueuedUploadItem[] = [];
+  const folderSet = new Set<string>();
+
+  Array.from(fileList).forEach((file) => {
+    const rel = normalizeRelativePath(file.webkitRelativePath || file.name);
+    if (!rel) return;
+    files.push({ file, relativePath: rel });
+    const parts = rel.split('/');
+    let acc = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      folderSet.add(acc);
+    }
+  });
+
+  return { files, folders: Array.from(folderSet) };
+}
+
+async function extractFromDataTransfer(dt: DataTransfer): Promise<ExtractedUploadPayload> {
+  const entries: FileSystemEntry[] = [];
+  if (dt.items && dt.items.length > 0) {
+    for (let i = 0; i < dt.items.length; i++) {
+      const item = dt.items[i];
+      if (item.kind !== 'file') continue;
+      const entry =
+        item.webkitGetAsEntry?.() ||
+        (item as DataTransferItem & { getAsEntry?: () => FileSystemEntry | null }).getAsEntry?.();
+      if (entry) {
+        entries.push(entry);
+      }
+    }
+  }
+  const fallbackFiles = dt.files ? Array.from(dt.files) : [];
+
+  if (entries.length > 0) {
+    const files: QueuedUploadItem[] = [];
+    const folderSet = new Set<string>();
+    for (const entry of entries) {
+      const res = await traverseFileTree(entry);
+      files.push(...res.files);
+      res.folders.forEach((f) => folderSet.add(f));
+    }
+    if (files.length > 0 || folderSet.size > 0) {
+      return { files, folders: Array.from(folderSet) };
+    }
+  }
+
+  return extractFromFileList(fallbackFiles);
+}
+
+function fdate(ts?: { toDate: () => Date } | number): string {
   if (!ts) return 'Just now';
   try {
-    const d = ts.toDate();
-    return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(
-      2,
-      '0'
-    )}-${d.getFullYear()}`;
+    const d = typeof ts === 'number' ? new Date(ts) : ts.toDate();
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
   } catch {
-    return '-';
+    return '5 Dec 2026';
   }
 }
 
-function formatDateTimeExplorer(ts?: { toDate: () => Date }): string {
-  if (!ts) return 'Just now';
-  try {
-    const d = ts.toDate();
-    const dd = String(d.getDate()).padStart(2, '0');
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const yyyy = d.getFullYear();
-    const hh = String(d.getHours()).padStart(2, '0');
-    const min = String(d.getMinutes()).padStart(2, '0');
-    return `${dd}-${mm}-${yyyy} ${hh}:${min}`;
-  } catch {
-    return '-';
-  }
+function ext(name: string): string {
+  return (name.split('.').pop() || '').toLowerCase();
 }
+
+function getFileIconColorAndLabel(fileName: string): [string, string] {
+  const e = ext(fileName);
+  const m: Record<string, string> = {
+    pdf: '#dc2626',
+    doc: '#2563eb',
+    docx: '#2563eb',
+    xls: '#16a34a',
+    xlsx: '#16a34a',
+    xlsm: '#16a34a',
+    csv: '#16a34a',
+    png: '#9333ea',
+    jpg: '#9333ea',
+    jpeg: '#9333ea',
+    gif: '#9333ea',
+    webp: '#9333ea',
+    zip: '#b45309',
+    rar: '#b45309',
+    '7z': '#b45309',
+    txt: '#64748b',
+    md: '#64748b',
+    ppt: '#ea580c',
+    pptx: '#ea580c',
+    html: '#ea580c',
+    json: '#ca8a04',
+    js: '#ca8a04',
+    ts: '#ca8a04',
+    py: '#ca8a04',
+    xml: '#ca8a04',
+    mp4: '#0891b2',
+    mov: '#0891b2',
+    webm: '#0891b2',
+    mp3: '#db2777',
+    wav: '#db2777',
+    ogg: '#db2777',
+    svg: '#9333ea',
+  };
+  return [m[e] || '#475569', (e || 'FILE').slice(0, 4).toUpperCase()];
+}
+
+const FOLDER_SVG_TEMPLATE = (hasChildren: boolean) =>
+  `<svg viewBox="0 0 64 52"><path d="M4 8a4 4 0 0 1 4-4h14l6 6h28a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#2a56c6"/>${
+    hasChildren
+      ? '<rect x="10" y="12" width="44" height="14" rx="2" fill="#fff" opacity=".92"/><rect x="14" y="16" width="22" height="2.5" rx="1" fill="#b9c8ee"/><rect x="14" y="21" width="30" height="2.5" rx="1" fill="#d5def5"/>'
+      : ''
+  }<path d="M4 22a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#4f86f2"/><path d="M4 22a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v3H4z" fill="#fff" opacity=".18"/></svg>`;
 
 export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
   me,
@@ -178,86 +311,30 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
   onUpdateFileRecord,
   onDeleteFileRecord,
   onToast,
+  onAskAgent,
 }) => {
   const isDeveloper = isDeveloperRole(me.role);
   const storageFolderUri = getConfiguredStorageFolderUri();
 
-  const [storageError, setStorageError] = useState<string | null>(null);
-  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
+  const rootContainerRef = useRef<HTMLDivElement>(null);
+  const directFileInputRef = useRef<HTMLInputElement>(null);
+  const directFolderInputRef = useRef<HTMLInputElement>(null);
 
-  // Explorer navigation history & selection state
   const [currentFolderId, setCurrentFolderId] = useState<string>('');
-  const [navHistory, setNavHistory] = useState<string[]>(['']);
-  const [navHistoryIdx, setNavHistoryIdx] = useState<number>(0);
-  const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
-  const [drivesSectionCollapsed, setDrivesSectionCollapsed] = useState(false);
-
-  // Address bar editing state
-  const [editingAddress, setEditingAddress] = useState(false);
-  const [addressDraft, setAddressDraft] = useState('');
-  const addressInputRef = useRef<HTMLInputElement>(null);
-
-  // Inline rename state (F2 or Context menu -> Rename)
-  const [renamingEntity, setRenamingEntity] = useState<
-    | { kind: 'folder'; id: string }
-    | { kind: 'file'; id: string }
-    | null
-  >(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [renameBusy, setRenameBusy] = useState(false);
-  const inlineRenameInputRef = useRef<HTMLInputElement>(null);
-
-  // Cut clipboard for moving files & folders across directories
-  const [clipboardCut, setClipboardCut] = useState<
-    | { kind: 'folder'; id: string }
-    | { kind: 'file'; id: string }
-    | null
-  >(null);
-
-  // Filters, sorting, view mode & inspector panel
   const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('All');
-  const [branchFilter, setBranchFilter] = useState('All');
-  const [locationFilter, setLocationFilter] = useState('All');
-  const [accessFilter, setAccessFilter] = useState<'all' | 'mine' | 'public' | 'restricted'>('all');
-  const [showFilterBar, setShowFilterBar] = useState(false);
-  const [sortCol, setSortCol] = useState<SortColumn>('modified');
-  const [sortDir, setSortDir] = useState<SortDirection>('desc');
-  const [viewMode, setViewMode] = useState<'details' | 'tiles'>('details');
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [sortField, setSortField] = useState<SortField>('name');
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
-  // Flyouts (Sort, View, Context Menus)
-  const [flyout, setFlyout] = useState<ExplorerFlyout | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [lastSelectedKey, setLastSelectedKey] = useState<string | null>(null);
 
-  // In-app File Viewer & Text Editor modal state
-  const [viewerFile, setViewerFile] = useState<SharedFileDoc | null>(null);
-  const [viewerKind, setViewerKind] = useState<InAppPreviewKind>('binary');
-  const [viewerLoading, setViewerLoading] = useState(false);
-  const [viewerError, setViewerError] = useState<string | null>(null);
-  const [viewerPreviewUrl, setViewerPreviewUrl] = useState<string | null>(null);
-  const [viewerText, setViewerText] = useState<string>('');
-  const [viewerEditingText, setViewerEditingText] = useState(false);
-  const [viewerDraftText, setViewerDraftText] = useState<string>('');
-  const [viewerConfirmSaveText, setViewerConfirmSaveText] = useState(false);
-  const [viewerSavingText, setViewerSavingText] = useState(false);
-  const [viewerSheets, setViewerSheets] = useState<ParsedSheetPreview[]>([]);
-  const [viewerSheetIdx, setViewerSheetIdx] = useState(0);
-  const viewerObjectUrlRef = useRef<string | null>(null);
-  const viewerReqIdRef = useRef<number>(0);
-  const viewerDirectFallbackTriedRef = useRef<boolean>(false);
+  // AI Knowledge status
+  const [processedFilesMap, setProcessedFilesMap] = useState<
+    Map<string, { summary: string; fileType: string }>
+  >(new Map());
 
-  // Upload modal state (NO limit on file size or count)
-  const [showUploadModal, setShowUploadModal] = useState(false);
-  const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
-  const [dragActive, setDragActive] = useState(false);
-  const [upFolderId, setUpFolderId] = useState('');
-  const [upCategory, setUpCategory] = useState<string>('General');
-  const [upBranch, setUpBranch] = useState<string>(me.branch === 'All' ? 'All' : me.branch);
-  const [upLocation, setUpLocation] = useState<string>(me.location === 'All' ? 'All' : me.location);
-  const [upScope, setUpScope] = useState<ShareAccessScope>('all');
-  const [upAllowedEmpIds, setUpAllowedEmpIds] = useState<string[]>([]);
-  const [upAllowDownload, setUpAllowDownload] = useState(true);
-  const [upDescription, setUpDescription] = useState('');
+  // Upload state
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
     index: number;
@@ -267,49 +344,60 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
     bytesTransferred: number;
     totalBytes: number;
   } | null>(null);
-  const [uploadErr, setUploadErr] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
 
-  // Create / Edit folder modal state
-  const [folderModalMode, setFolderModalMode] = useState<'create' | 'edit' | null>(null);
-  const [editingFolder, setEditingFolder] = useState<SharedFolderDoc | null>(null);
-  const [fldName, setFldName] = useState('');
-  const [fldParentId, setFldParentId] = useState('');
-  const [fldBranch, setFldBranch] = useState('All');
-  const [fldLocation, setFldLocation] = useState('All');
-  const [fldScope, setFldScope] = useState<ShareAccessScope>('all');
-  const [fldAllowedEmpIds, setFldAllowedEmpIds] = useState<string[]>([]);
-  const [fldDescription, setFldDescription] = useState('');
-  const [fldBusy, setFldBusy] = useState(false);
-  const [fldErr, setFldErr] = useState<string | null>(null);
+  // Modals
+  const [folderModal, setFolderModal] = useState<{
+    mode: 'create' | 'edit';
+    folder?: SharedFolderDoc;
+  } | null>(null);
+  const [folderNameDraft, setFolderNameDraft] = useState('');
+  const [folderAccessScope, setFolderAccessScope] = useState<ShareAccessScope>('all');
+  const [folderBranch, setFolderBranch] = useState('All');
+  const [folderLocation, setFolderLocation] = useState('All');
+  const [folderAllowedEmpIds, setFolderAllowedEmpIds] = useState<string[]>([]);
+  const [folderDesc, setFolderDesc] = useState('');
+  const [folderErr, setFolderErr] = useState<string | null>(null);
+  const [folderAdvOpen, setFolderAdvOpen] = useState(false);
 
-  // Edit / Modify file modal state
-  const [editingFile, setEditingFile] = useState<SharedFileDoc | null>(null);
-  const [efName, setEfName] = useState('');
-  const [efFolderId, setEfFolderId] = useState('');
-  const [efCategory, setEfCategory] = useState('General');
-  const [efBranch, setEfBranch] = useState('All');
-  const [efLocation, setEfLocation] = useState('All');
-  const [efScope, setEfScope] = useState<ShareAccessScope>('all');
-  const [efAllowedEmpIds, setEfAllowedEmpIds] = useState<string[]>([]);
-  const [efAllowDownload, setEfAllowDownload] = useState(true);
-  const [efDescription, setEfDescription] = useState('');
-  const [efReplaceFile, setEfReplaceFile] = useState<File | null>(null);
-  const [efReplacePct, setEfReplacePct] = useState<number | null>(null);
-  const [efBusy, setEfBusy] = useState(false);
-  const [efErr, setEfErr] = useState<string | null>(null);
-  const replaceFileInputRef = useRef<HTMLInputElement>(null);
-
-  // Explicit delete confirmation modal state
-  const [deleteTarget, setDeleteTarget] = useState<
-    | { kind: 'file'; file: SharedFileDoc }
+  // Rename File / Folder modal
+  const [renameModalItem, setRenameModalItem] = useState<
     | { kind: 'folder'; folder: SharedFolderDoc }
+    | { kind: 'file'; file: SharedFileDoc }
+    | null
+  >(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  // Delete Confirmation modal
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'single'; item: { kind: 'folder'; folder: SharedFolderDoc } | { kind: 'file'; file: SharedFileDoc } }
+    | { kind: 'bulk'; files: SharedFileDoc[]; folders: SharedFolderDoc[]; skippedCount: number }
     | null
   >(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteErr, setDeleteErr] = useState<string | null>(null);
+  const [deleteProgress, setDeleteProgress] = useState<{ done: number; total: number; label: string } | null>(null);
 
-  const canUploadHere = true;
+  // File Preview Modal
+  const [viewerFile, setViewerFile] = useState<SharedFileDoc | null>(null);
+  const [viewerKind, setViewerKind] = useState<InAppPreviewKind>('binary');
+  const [viewerLoading, setViewerLoading] = useState(false);
+  const [viewerError, setViewerError] = useState<string | null>(null);
+  const [viewerPreviewUrl, setViewerPreviewUrl] = useState<string | null>(null);
+  const [viewerText, setViewerText] = useState('');
+  const [viewerDraftText, setViewerDraftText] = useState('');
+  const [viewerEditingText, setViewerEditingText] = useState(false);
+  const [viewerConfirmSaveText, setViewerConfirmSaveText] = useState(false);
+  const [viewerSavingText, setViewerSavingText] = useState(false);
+  const [viewerSheets, setViewerSheets] = useState<ParsedSheetPreview[]>([]);
+  const [viewerSheetIdx, setViewerSheetIdx] = useState(0);
+  const viewerObjectUrlRef = useRef<string | null>(null);
+  const viewerReqIdRef = useRef(0);
+  const viewerDirectFallbackTriedRef = useRef(false);
+
+  // Drag over state for dropzone & folder cards
+  const [dropzoneOver, setDropzoneOver] = useState(false);
+  const [dragTargetFolderId, setDragTargetFolderId] = useState<string | null>(null);
+  const dropDepthRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -320,46 +408,6 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    const handleGlobalClick = () => setFlyout(null);
-    window.addEventListener('click', handleGlobalClick);
-    return () => window.removeEventListener('click', handleGlobalClick);
-  }, []);
-
-  useEffect(() => {
-    if (editingAddress && addressInputRef.current) {
-      addressInputRef.current.focus();
-      addressInputRef.current.select();
-    }
-  }, [editingAddress]);
-
-  useEffect(() => {
-    if (renamingEntity && inlineRenameInputRef.current) {
-      const inp = inlineRenameInputRef.current;
-      inp.focus();
-      if (renamingEntity.kind === 'file') {
-        const dotIdx = renameDraft.lastIndexOf('.');
-        if (dotIdx > 0) {
-          inp.setSelectionRange(0, dotIdx);
-        } else {
-          inp.select();
-        }
-      } else {
-        inp.select();
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [renamingEntity]);
-
-  const activeEmployees = useMemo(
-    () =>
-      directory
-        .filter((d) => d.active)
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [directory]
-  );
-
-  // Visibility & management permission helpers
   const canViewFolder = (f: SharedFolderDoc): boolean => {
     if (isAdmin) return true;
     if (f.createdByEmpId === me.empId || f.createdByUid === firebaseUid) return true;
@@ -395,299 +443,889 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
   const canManageFolder = (f: SharedFolderDoc): boolean =>
     isAdmin || f.createdByUid === firebaseUid || f.createdByEmpId === me.empId;
 
-  const canDeleteFolder = (f?: SharedFolderDoc): boolean => {
-    void f;
-    return isDeveloper || me.role === 'Company Owner' || me.role === 'Finalizer';
-  };
-
   const canManageFile = (f: SharedFileDoc): boolean =>
     isAdmin || f.uploadedByUid === firebaseUid || f.uploadedByEmpId === me.empId;
 
-  const visibleFolders = useMemo(
-    () => sharedFolders.filter(canViewFolder),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sharedFolders, isAdmin, me.empId, me.branch, me.location, firebaseUid]
-  );
-
-  const visibleFiles = useMemo(
-    () => sharedFiles.filter(canViewFile),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sharedFiles, isAdmin, me.empId, me.branch, me.location, firebaseUid]
-  );
+  const visibleFolders = useMemo(() => sharedFolders.filter(canViewFolder), [sharedFolders, isAdmin, me.empId, me.branch, me.location, firebaseUid]);
+  const visibleFiles = useMemo(() => sharedFiles.filter(canViewFile), [sharedFiles, isAdmin, me.empId, me.branch, me.location, firebaseUid]);
 
   const folderMap = useMemo(() => {
-    const map = new Map<string, SharedFolderDoc>();
-    visibleFolders.forEach((f) => map.set(f.folderId, f));
-    return map;
+    const m = new Map<string, SharedFolderDoc>();
+    visibleFolders.forEach((f) => m.set(f.folderId, f));
+    return m;
   }, [visibleFolders]);
 
   const fileMap = useMemo(() => {
-    const map = new Map<string, SharedFileDoc>();
-    visibleFiles.forEach((f) => map.set(f.fileId, f));
-    return map;
+    const m = new Map<string, SharedFileDoc>();
+    visibleFiles.forEach((f) => m.set(f.fileId, f));
+    return m;
   }, [visibleFiles]);
 
-  const getFolderPathLabel = useCallback(
-    (folderId: string): string => {
-      if (!folderId) return 'Shared Drives';
-      const names: string[] = [];
-      let cursor = folderId;
-      const seen = new Set<string>();
-      while (cursor && !seen.has(cursor)) {
-        seen.add(cursor);
-        const fld = folderMap.get(cursor);
-        if (!fld) break;
-        names.unshift(fld.name);
-        cursor = fld.parentId;
-      }
-      return names.length ? `Shared Drives > ${names.join(' > ')}` : 'Shared Drives';
-    },
-    [folderMap]
-  );
+  const syncAiKnowledge = useCallback(async () => {
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) return;
 
-  const getDescendantFolderIds = useCallback(
-    (rootId: string): Set<string> => {
-      const blocked = new Set<string>([rootId]);
-      let changed = true;
-      while (changed) {
-        changed = false;
-        visibleFolders.forEach((f) => {
-          if (f.parentId && blocked.has(f.parentId) && !blocked.has(f.folderId)) {
-            blocked.add(f.folderId);
-            changed = true;
+      const res = await fetch('/api/share/processed-files', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          count: number;
+          files: Array<{ fileId: string; summary: string; fileType: string }>;
+        };
+        const nextMap = new Map<string, { summary: string; fileType: string }>();
+        for (const pf of data.files || []) {
+          nextMap.set(pf.fileId, { summary: pf.summary, fileType: pf.fileType });
+        }
+        setProcessedFilesMap(nextMap);
+      }
+
+      if (visibleFiles.length > 0) {
+        void fetch('/api/share/sync-all', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            files: visibleFiles.map((f) => ({
+              fileId: f.fileId,
+              fileName: f.name,
+              folderId: f.folderId,
+              folderName: folderMap.get(f.folderId)?.name || 'Share Folder',
+              mimeType: f.mimeType,
+              sizeBytes: f.sizeBytes,
+              storagePath: f.driveFileId,
+              downloadUrl: f.webViewLink || f.webContentLink,
+            })),
+          }),
+        }).then(async (syncRes) => {
+          if (syncRes.ok) {
+            const syncData = (await syncRes.json()) as { totalReady: number };
+            if (syncData.totalReady) {
+              const refreshRes = await fetch('/api/share/processed-files', {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              if (refreshRes.ok) {
+                const refreshed = (await refreshRes.json()) as {
+                  files: Array<{ fileId: string; summary: string; fileType: string }>;
+                };
+                const nextMap = new Map<string, { summary: string; fileType: string }>();
+                for (const pf of refreshed.files || []) {
+                  nextMap.set(pf.fileId, { summary: pf.summary, fileType: pf.fileType });
+                }
+                setProcessedFilesMap(nextMap);
+              }
+            }
           }
         });
       }
-      return blocked;
+    } catch (err) {
+      console.warn('[ShareFolder] AI Knowledge sync error:', err);
+    }
+  }, [visibleFiles, folderMap]);
+
+  useEffect(() => {
+    void syncAiKnowledge();
+  }, [syncAiKnowledge]);
+
+  const subFolders = useMemo(() => {
+    return visibleFolders.filter((f) => f.parentId === currentFolderId);
+  }, [visibleFolders, currentFolderId]);
+
+  const folderFiles = useMemo(() => {
+    if (!currentFolderId) return [];
+    return visibleFiles.filter((f) => f.folderId === currentFolderId);
+  }, [visibleFiles, currentFolderId]);
+
+  // Total folder size in bytes (recursive)
+  const getFolderSizeBytes = useCallback(
+    (folderId: string): number => {
+      const childrenFolders = visibleFolders.filter((f) => f.parentId === folderId);
+      const directFiles = visibleFiles.filter((f) => f.folderId === folderId);
+      const filesBytes = directFiles.reduce((sum, f) => sum + (f.sizeBytes || 0), 0);
+      const subBytes = childrenFolders.reduce((sum, cf) => sum + getFolderSizeBytes(cf.folderId), 0);
+      return filesBytes + subBytes;
     },
-    [visibleFolders]
+    [visibleFolders, visibleFiles]
   );
 
-  const breadcrumbs = useMemo(() => {
-    const chain: SharedFolderDoc[] = [];
-    let cursor = currentFolderId;
+  const getFolderItemCount = useCallback(
+    (folderId: string): number => {
+      const childrenFolders = visibleFolders.filter((f) => f.parentId === folderId);
+      const directFiles = visibleFiles.filter((f) => f.folderId === folderId);
+      const subCount = childrenFolders.reduce((sum, cf) => sum + getFolderItemCount(cf.folderId), 0);
+      return directFiles.length + childrenFolders.length + subCount;
+    },
+    [visibleFolders, visibleFiles]
+  );
+
+  // Breadcrumbs chain
+  const breadcrumbChain = useMemo(() => {
+    const chain: { id: string; name: string }[] = [];
+    let cur = currentFolderId;
     const seen = new Set<string>();
-    while (cursor && !seen.has(cursor)) {
-      seen.add(cursor);
-      const fld = folderMap.get(cursor);
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const fld = folderMap.get(cur);
       if (!fld) break;
-      chain.unshift(fld);
-      cursor = fld.parentId;
+      chain.unshift({ id: fld.folderId, name: fld.name });
+      cur = fld.parentId;
     }
     return chain;
   }, [currentFolderId, folderMap]);
 
-  const currentFolder = currentFolderId ? folderMap.get(currentFolderId) || null : null;
-
-  const hasGlobalFilter = Boolean(
-    searchQuery.trim() ||
-      categoryFilter !== 'All' ||
-      branchFilter !== 'All' ||
-      locationFilter !== 'All' ||
-      accessFilter !== 'all'
-  );
-
-  const isRootOverview = !currentFolderId && !hasGlobalFilter;
-
-  const navigateToFolder = useCallback(
-    (folderId: string, pushHistory = true) => {
-      if (folderId && !folderMap.has(folderId)) return;
-      setCurrentFolderId(folderId);
-      setSelectedEntity(null);
-      setRenamingEntity(null);
-      setFlyout(null);
-      if (pushHistory) {
-        setNavHistory((prev) => [...prev.slice(0, navHistoryIdx + 1), folderId]);
-        setNavHistoryIdx((prev) => prev + 1);
-      }
-    },
-    [folderMap, navHistoryIdx]
-  );
-
-  const goBack = useCallback(() => {
-    if (navHistoryIdx > 0) {
-      const nextIdx = navHistoryIdx - 1;
-      setNavHistoryIdx(nextIdx);
-      navigateToFolder(navHistory[nextIdx] || '', false);
-    }
-  }, [navHistory, navHistoryIdx, navigateToFolder]);
-
-  const goForward = useCallback(() => {
-    if (navHistoryIdx < navHistory.length - 1) {
-      const nextIdx = navHistoryIdx + 1;
-      setNavHistoryIdx(nextIdx);
-      navigateToFolder(navHistory[nextIdx] || '', false);
-    }
-  }, [navHistory, navHistoryIdx, navigateToFolder]);
-
-  const goUp = useCallback(() => {
-    if (!currentFolderId) return;
-    const curr = folderMap.get(currentFolderId);
-    navigateToFolder(curr?.parentId || '');
-  }, [currentFolderId, folderMap, navigateToFolder]);
-
-  const displayedFolders = useMemo(() => {
+  // Filtered & Sorted items in current folder
+  const displayedItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = visibleFolders.filter((f) => {
-      if (!q && f.parentId !== currentFolderId) return false;
-      if (
-        q &&
-        !f.name.toLowerCase().includes(q) &&
-        !f.description.toLowerCase().includes(q)
-      ) {
-        return false;
+    const filteredFolders = subFolders.filter((f) => !q || f.name.toLowerCase().includes(q));
+    const filteredFiles = folderFiles.filter((fl) => !q || fl.name.toLowerCase().includes(q));
+
+    const combined: Array<{ type: 'folder'; data: SharedFolderDoc } | { type: 'file'; data: SharedFileDoc }> = [
+      ...filteredFolders.map((f) => ({ type: 'folder' as const, data: f })),
+      ...filteredFiles.map((fl) => ({ type: 'file' as const, data: fl })),
+    ];
+
+    combined.sort((a, b) => {
+      // Folders always before files
+      if (a.type !== b.type) {
+        return a.type === 'folder' ? -1 : 1;
       }
-      if (q && currentFolderId) {
-        const descendants = getDescendantFolderIds(currentFolderId);
-        if (!descendants.has(f.folderId) || f.folderId === currentFolderId) return false;
+      const dir = sortDir === 'asc' ? 1 : -1;
+      if (sortField === 'name') {
+        return a.data.name.localeCompare(b.data.name, undefined, { numeric: true }) * dir;
       }
-      if (branchFilter !== 'All' && f.branch !== 'All' && f.branch !== branchFilter) return false;
-      if (locationFilter !== 'All' && f.location !== 'All' && f.location !== locationFilter) {
-        return false;
+      if (sortField === 'date') {
+        const tA = a.data.createdAt?.toMillis?.() || 0;
+        const tB = b.data.createdAt?.toMillis?.() || 0;
+        return (tA - tB) * dir;
       }
-      if (accessFilter === 'mine' && f.createdByEmpId !== me.empId) return false;
-      if (accessFilter === 'public' && f.accessScope !== 'all') return false;
-      if (accessFilter === 'restricted' && f.accessScope === 'all') return false;
-      return true;
+      if (sortField === 'size') {
+        const sA = a.type === 'folder' ? getFolderSizeBytes(a.data.folderId) : a.data.sizeBytes || 0;
+        const sB = b.type === 'folder' ? getFolderSizeBytes(b.data.folderId) : b.data.sizeBytes || 0;
+        return (sA - sB) * dir;
+      }
+      return 0;
     });
 
-    const mult = sortDir === 'asc' ? 1 : -1;
-    return list.slice().sort((a, b) => {
-      if (sortCol === 'modified') {
-        const at = a.updatedAt?.toMillis() || a.createdAt?.toMillis() || 0;
-        const bt = b.updatedAt?.toMillis() || b.createdAt?.toMillis() || 0;
-        return (at - bt) * mult;
-      }
-      if (sortCol === 'type') {
-        return 'File folder'.localeCompare('File folder') * mult;
-      }
-      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) * mult;
-    });
-  }, [
-    visibleFolders,
-    currentFolderId,
-    searchQuery,
-    branchFilter,
-    locationFilter,
-    accessFilter,
-    me.empId,
-    sortCol,
-    sortDir,
-    getDescendantFolderIds,
-  ]);
+    return combined;
+  }, [subFolders, folderFiles, searchQuery, sortField, sortDir, getFolderSizeBytes]);
 
-  const displayedFiles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const currentScopeFolders = currentFolderId ? getDescendantFolderIds(currentFolderId) : null;
+  // Selection keys helper
+  const makeKey = (type: 'folder' | 'file', id: string) => `${type}:${id}`;
 
-    const list = visibleFiles.filter((f) => {
-      if (!hasGlobalFilter && currentFolderId && f.folderId !== currentFolderId) return false;
-      if (hasGlobalFilter && currentFolderId && currentScopeFolders && !currentScopeFolders.has(f.folderId)) {
-        return false;
+  const selectedCount = selectedKeys.size;
+
+  const handleCheckboxToggle = (type: 'folder' | 'file', id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const key = makeKey(type, id);
+    const newSet = new Set(selectedKeys);
+    if (e.shiftKey && lastSelectedKey) {
+      const allKeys = displayedItems.map((it) =>
+        makeKey(it.type, it.type === 'folder' ? it.data.folderId : it.data.fileId)
+      );
+      const idx1 = allKeys.indexOf(lastSelectedKey);
+      const idx2 = allKeys.indexOf(key);
+      if (idx1 >= 0 && idx2 >= 0) {
+        const start = Math.min(idx1, idx2);
+        const end = Math.max(idx1, idx2);
+        for (let i = start; i <= end; i++) {
+          newSet.add(allKeys[i]);
+        }
+      } else if (newSet.has(key)) {
+        newSet.delete(key);
+      } else {
+        newSet.add(key);
       }
-      if (
-        q &&
-        !f.name.toLowerCase().includes(q) &&
-        !f.uploadedBy.toLowerCase().includes(q) &&
-        !f.category.toLowerCase().includes(q) &&
-        !f.description.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      if (categoryFilter !== 'All' && f.category !== categoryFilter) return false;
-      if (branchFilter !== 'All' && f.branch !== 'All' && f.branch !== branchFilter) return false;
-      if (locationFilter !== 'All' && f.location !== 'All' && f.location !== locationFilter) {
-        return false;
-      }
-      if (accessFilter === 'mine' && f.uploadedByEmpId !== me.empId) return false;
-      if (accessFilter === 'public' && f.accessScope !== 'all') return false;
-      if (accessFilter === 'restricted' && f.accessScope === 'all') return false;
-      return true;
-    });
-
-    const mult = sortDir === 'asc' ? 1 : -1;
-    return list.slice().sort((a, b) => {
-      if (sortCol === 'name') {
-        return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) * mult;
-      }
-      if (sortCol === 'sizeBytes') {
-        return ((a.sizeBytes || 0) - (b.sizeBytes || 0)) * mult;
-      }
-      if (sortCol === 'type') {
-        return (
-          describeFileType(a.mimeType, a.name).localeCompare(
-            describeFileType(b.mimeType, b.name)
-          ) * mult
-        );
-      }
-      const at = a.updatedAt?.toMillis() || a.createdAt?.toMillis() || 0;
-      const bt = b.updatedAt?.toMillis() || b.createdAt?.toMillis() || 0;
-      return (at - bt) * mult;
-    });
-  }, [
-    visibleFiles,
-    hasGlobalFilter,
-    currentFolderId,
-    searchQuery,
-    categoryFilter,
-    branchFilter,
-    locationFilter,
-    accessFilter,
-    sortCol,
-    sortDir,
-    me.empId,
-    getDescendantFolderIds,
-  ]);
-
-  const allStorageBytes = useMemo(
-    () => sharedFiles.reduce((sum, f) => sum + (f.sizeBytes || 0), 0),
-    [sharedFiles]
-  );
-
-  const formattedStorageCostInr = useMemo(() => {
-    if (allStorageBytes <= 0) return '₹0.00';
-    // Firebase Cloud Storage standard rate: $0.026/GB/month (~₹2.21/GB at ₹85/USD)
-    const inr = (allStorageBytes / (1024 * 1024 * 1024)) * 0.026 * 85;
-    if (inr < 0.01) return `₹${inr.toFixed(4)}`;
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency: 'INR',
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(inr);
-  }, [allStorageBytes]);
-
-  const getFolderStats = useCallback(
-    (folderId: string) => {
-      const descendants = getDescendantFolderIds(folderId);
-      const directSubs = visibleFolders.filter((f) => f.parentId === folderId).length;
-      const directFiles = visibleFiles.filter((f) => f.folderId === folderId).length;
-      const recursiveBytes = visibleFiles
-        .filter((f) => descendants.has(f.folderId))
-        .reduce((sum, f) => sum + (f.sizeBytes || 0), 0);
-      return { directSubs, directFiles, recursiveBytes };
-    },
-    [getDescendantFolderIds, visibleFolders, visibleFiles]
-  );
-
-  const clearFilters = () => {
-    setSearchQuery('');
-    setCategoryFilter('All');
-    setBranchFilter('All');
-    setLocationFilter('All');
-    setAccessFilter('all');
-  };
-
-  const toggleSortColumn = (col: SortColumn) => {
-    if (sortCol === col) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
-      setSortCol(col);
-      setSortDir(col === 'modified' || col === 'sizeBytes' ? 'desc' : 'asc');
+      if (newSet.has(key)) newSet.delete(key);
+      else newSet.add(key);
+    }
+    setLastSelectedKey(key);
+    setSelectedKeys(newSet);
+  };
+
+  const handleCardClick = (type: 'folder' | 'file', id: string, e: React.MouseEvent) => {
+    const key = makeKey(type, id);
+    const newSet = new Set(selectedKeys);
+
+    if (e.shiftKey && lastSelectedKey) {
+      const allKeys = displayedItems.map((it) =>
+        makeKey(it.type, it.type === 'folder' ? it.data.folderId : it.data.fileId)
+      );
+      const idx1 = allKeys.indexOf(lastSelectedKey);
+      const idx2 = allKeys.indexOf(key);
+      if (idx1 >= 0 && idx2 >= 0) {
+        const start = Math.min(idx1, idx2);
+        const end = Math.max(idx1, idx2);
+        for (let i = start; i <= end; i++) {
+          newSet.add(allKeys[i]);
+        }
+      } else {
+        newSet.add(key);
+      }
+      setLastSelectedKey(key);
+      setSelectedKeys(newSet);
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || selectedKeys.size > 0) {
+      if (newSet.has(key)) newSet.delete(key);
+      else newSet.add(key);
+      setLastSelectedKey(key);
+      setSelectedKeys(newSet);
+      return;
+    }
+
+    // Single click on folder when nothing is selected opens the folder immediately (matching HTML)
+    if (type === 'folder') {
+      setCurrentFolderId(id);
+      setSelectedKeys(new Set());
+      setSearchQuery('');
+      return;
+    }
+
+    // Single click on file selects it
+    newSet.clear();
+    newSet.add(key);
+    setLastSelectedKey(key);
+    setSelectedKeys(newSet);
+  };
+
+  const handleSelectAll = () => {
+    const all = new Set<string>();
+    displayedItems.forEach((it) => {
+      all.add(makeKey(it.type, it.type === 'folder' ? it.data.folderId : it.data.fileId));
+    });
+    setSelectedKeys(all);
+  };
+
+  const handleClearSelection = () => {
+    setSelectedKeys(new Set());
+    setLastSelectedKey(null);
+  };
+
+  // Keyboard navigation & shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!rootContainerRef.current?.offsetParent) return;
+      if (document.querySelector('.sf-ov.show')) return; // Modal open
+      if (/INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement)?.tagName)) return;
+
+      if (e.key === 'Backspace') {
+        if (currentFolderId) {
+          e.preventDefault();
+          const parentFolder = folderMap.get(currentFolderId);
+          setCurrentFolderId(parentFolder ? parentFolder.parentId : '');
+          setSelectedKeys(new Set());
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        handleSelectAll();
+      } else if (e.key === 'Delete' && selectedKeys.size > 0) {
+        e.preventDefault();
+        openBulkDeleteModal();
+      } else if (e.key === 'Escape') {
+        setSelectedKeys(new Set());
+      } else if (
+        (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+        displayedItems.length > 0
+      ) {
+        e.preventDefault();
+        const allKeys = displayedItems.map((it) =>
+          makeKey(it.type, it.type === 'folder' ? it.data.folderId : it.data.fileId)
+        );
+        const curIdx = lastSelectedKey ? allKeys.indexOf(lastSelectedKey) : -1;
+        const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(allKeys.length - 1, curIdx + step));
+        const nextKey = allKeys[nextIdx];
+        if (e.shiftKey) {
+          const nextSet = new Set(selectedKeys);
+          if (curIdx >= 0) nextSet.add(allKeys[curIdx]);
+          nextSet.add(nextKey);
+          setSelectedKeys(nextSet);
+        } else {
+          setSelectedKeys(new Set([nextKey]));
+        }
+        setLastSelectedKey(nextKey);
+      } else if (e.key === 'Enter' && selectedKeys.size === 1) {
+        const onlyKey = Array.from(selectedKeys)[0];
+        const [type, id] = onlyKey.split(':');
+        if (type === 'folder') {
+          e.preventDefault();
+          setCurrentFolderId(id);
+          setSelectedKeys(new Set());
+          setSearchQuery('');
+        } else {
+          const fl = fileMap.get(id);
+          if (fl) {
+            e.preventDefault();
+            void loadFileIntoViewer(fl);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentFolderId, selectedKeys, lastSelectedKey, displayedItems, folderMap, fileMap]);
+
+  // Helper to format assigned team label for a folder
+  const getFolderAssignmentLabel = (f: SharedFolderDoc): string => {
+    if (f.accessScope === 'branch') return `Branch: ${f.branch || 'All'}`;
+    if (f.accessScope === 'location') return `Location: ${f.location || 'All'}`;
+    if (f.accessScope === 'selected') {
+      const cnt = (f.allowedEmpIds || []).length;
+      return `Assigned: ${cnt} team member${cnt === 1 ? '' : 's'}`;
+    }
+    return 'Assigned: All team';
+  };
+
+  // Direct Batch Upload handler (strictly inside an assigned folder section)
+  const runDirectBatchUpload = async (payload: ExtractedUploadPayload, targetFolderId = currentFolderId) => {
+    const filesToUpload = payload.files;
+    const explicitFolders = payload.folders;
+
+    if (!filesToUpload.length && !explicitFolders.length) return;
+
+    // Strictly block direct uploads on the main root page (must be inside an assigned folder path)
+    if (!targetFolderId) {
+      onToast('Please open one of the assigned folder paths first (or drop onto an assigned folder card) to upload files or folders.');
+      return;
+    }
+
+    const parentFolderMeta = folderMap.get(targetFolderId);
+    const inheritedBranch = parentFolderMeta?.branch || (me.branch === 'All' ? 'All' : me.branch);
+    const inheritedLocation = parentFolderMeta?.location || (me.location === 'All' ? 'All' : me.location);
+    const inheritedScope: ShareAccessScope = parentFolderMeta?.accessScope || 'all';
+    const inheritedAllowedEmpIds =
+      inheritedScope === 'selected' ? parentFolderMeta?.allowedEmpIds || [] : [];
+
+    setUploading(true);
+    setStorageError(null);
+
+    try {
+      const allDirPathsSet = new Set<string>();
+      const registerAncestors = (dirPath: string) => {
+        const clean = normalizeRelativePath(dirPath);
+        if (!clean) return;
+        const parts = clean.split('/');
+        let acc = '';
+        for (const part of parts) {
+          acc = acc ? `${acc}/${part}` : part;
+          allDirPathsSet.add(acc);
+        }
+      };
+
+      explicitFolders.forEach(registerAncestors);
+      filesToUpload.forEach((item) => {
+        const cleanRel = normalizeRelativePath(item.relativePath);
+        const lastSlash = cleanRel.lastIndexOf('/');
+        if (lastSlash > 0) {
+          registerAncestors(cleanRel.slice(0, lastSlash));
+        }
+      });
+
+      const sortedDirPaths = Array.from(allDirPathsSet).sort((a, b) => {
+        const depthDiff = a.split('/').length - b.split('/').length;
+        return depthDiff !== 0 ? depthDiff : a.localeCompare(b);
+      });
+
+      const totalCount = filesToUpload.length;
+      const totalBatchBytes = Math.max(1, filesToUpload.reduce((sum, item) => sum + (item.file.size || 0), 0));
+
+      const folderPathToIdMap = new Map<string, string>();
+      let createdFoldersCount = 0;
+
+      for (let fIdx = 0; fIdx < sortedDirPaths.length; fIdx++) {
+        const dirPath = sortedDirPaths[fIdx];
+        const parts = dirPath.split('/');
+        const folderName = parts[parts.length - 1];
+        const parentPath = parts.slice(0, -1).join('/');
+        const parentId = parentPath ? folderPathToIdMap.get(parentPath) ?? targetFolderId : targetFolderId;
+
+        setUploadProgress({
+          index: fIdx + 1,
+          total: sortedDirPaths.length,
+          fileName: `Creating folder: ${dirPath}`,
+          percent: Math.max(2, Math.round(((fIdx + 1) / Math.max(1, sortedDirPaths.length)) * 15)),
+          bytesTransferred: 0,
+          totalBytes: totalBatchBytes,
+        });
+
+        const existing = visibleFolders.find(
+          (f) => f.parentId === parentId && f.name.trim().toLowerCase() === folderName.toLowerCase()
+        );
+
+        if (existing) {
+          folderPathToIdMap.set(dirPath, existing.folderId);
+        } else {
+          const createdFolderId = await onCreateFolderRecord({
+            name: folderName,
+            parentId,
+            driveFolderId: storageFolderUri || 'firebase_storage',
+            driveUrl: '',
+            branch: inheritedBranch,
+            location: inheritedLocation,
+            accessScope: inheritedScope,
+            allowedEmpIds: inheritedAllowedEmpIds,
+            description: 'Uploaded folder',
+          });
+          folderPathToIdMap.set(dirPath, createdFolderId);
+          createdFoldersCount++;
+        }
+      }
+
+      let completedCount = 0;
+      if (totalCount > 0) {
+        const bytesPerFile = new Array<number>(totalCount).fill(0);
+        let nextIdx = 0;
+
+        const emitProgress = (activeName: string) => {
+          const transferred = bytesPerFile.reduce((s, b) => s + b, 0);
+          const pct = completedCount === totalCount ? 100 : Math.min(99, Math.max(5, Math.round((transferred / totalBatchBytes) * 100)));
+          setUploadProgress({
+            index: Math.min(totalCount, completedCount + 1),
+            total: totalCount,
+            fileName: totalCount > 1 ? `${activeName} (${completedCount}/${totalCount})` : activeName,
+            percent: pct,
+            bytesTransferred: transferred,
+            totalBytes: totalBatchBytes,
+          });
+        };
+
+        const worker = async () => {
+          while (true) {
+            const i = nextIdx++;
+            if (i >= totalCount) return;
+
+            const item = filesToUpload[i];
+            const file = item.file;
+            const fileId = randomId('shf');
+
+            const cleanRel = normalizeRelativePath(item.relativePath);
+            const lastSlash = cleanRel.lastIndexOf('/');
+            const dirPath = lastSlash > 0 ? cleanRel.slice(0, lastSlash) : '';
+            const destFolderId = dirPath ? folderPathToIdMap.get(dirPath) ?? targetFolderId : targetFolderId;
+
+            const storageRes = await uploadFileToFirebaseStorage({
+              file,
+              fileId,
+              fileName: file.name,
+              mimeType: file.type,
+              onProgress: (_p, transferred) => {
+                bytesPerFile[i] = Math.min(file.size || transferred, transferred);
+                emitProgress(item.relativePath);
+              },
+            });
+
+            try {
+              await onCreateFileRecord({
+                fileId,
+                folderId: destFolderId,
+                name: storageRes.name,
+                mimeType: storageRes.mimeType,
+                sizeBytes: storageRes.sizeBytes,
+                driveFileId: storageRes.storagePath,
+                webViewLink: storageRes.downloadUrl,
+                webContentLink: storageRes.downloadUrl,
+                branch: inheritedBranch,
+                location: inheritedLocation,
+                category: 'General',
+                description: '',
+                accessScope: inheritedScope,
+                allowedEmpIds: inheritedAllowedEmpIds,
+                allowDownload: true,
+              });
+
+              // Send file to backend AI document processor to immediately extract and connect with AI
+              void (async () => {
+                try {
+                  const token = await auth.currentUser?.getIdToken();
+                  if (!token) return;
+
+                  let base64Content: string | undefined = undefined;
+                  if (file.size <= 25 * 1024 * 1024) {
+                    const reader = new FileReader();
+                    base64Content = await new Promise<string>((resolve) => {
+                      reader.onload = () => resolve((reader.result as string) || '');
+                      reader.onerror = () => resolve('');
+                      reader.readAsDataURL(file);
+                    });
+                  }
+
+                  const targetFolderMeta = folderMap.get(destFolderId);
+                  const procRes = await fetch('/api/share/process-file', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({
+                      fileId,
+                      fileName: storageRes.name,
+                      folderId: destFolderId,
+                      folderName: targetFolderMeta?.name || 'Share Folder',
+                      mimeType: storageRes.mimeType,
+                      sizeBytes: storageRes.sizeBytes,
+                      storagePath: storageRes.storagePath,
+                      downloadUrl: storageRes.downloadUrl,
+                      base64Content,
+                    }),
+                  });
+
+                  if (procRes.ok) {
+                    const pData = (await procRes.json()) as {
+                      processed?: { summary?: string; fileType?: string };
+                    };
+                    if (pData.processed) {
+                      setProcessedFilesMap((prev) => {
+                        const updated = new Map(prev);
+                        updated.set(fileId, {
+                          summary: pData.processed?.summary || '',
+                          fileType: pData.processed?.fileType || 'file',
+                        });
+                        return updated;
+                      });
+                    }
+                  }
+                } catch (pErr) {
+                  console.warn('[ShareFolder] Background AI processing trigger failed:', pErr);
+                }
+              })();
+            } catch (err) {
+              await deleteFirebaseStorageFile(storageRes.storagePath).catch(() => {});
+              throw err;
+            }
+
+            bytesPerFile[i] = file.size || 0;
+            completedCount++;
+            emitProgress(item.relativePath);
+          }
+        };
+
+        const workers = Math.min(4, totalCount);
+        await Promise.all(Array.from({ length: workers }, () => worker()));
+      }
+
+      onToast(`Uploaded ${createdFoldersCount ? `${createdFoldersCount} folder(s) & ` : ''}${completedCount} file(s) successfully!`);
+    } catch (err: unknown) {
+      if (err instanceof FirebaseStorageSetupError) {
+        setStorageError(err.message);
+      }
+      onToast(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setUploading(false);
+      setUploadProgress(null);
     }
   };
 
-  // ===== IN-APP FILE VIEWER & INLINE EDITOR =====
+  const handleDropOnCanvas = async (e: React.DragEvent, targetFolderId = currentFolderId) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dropDepthRef.current = 0;
+    setDropzoneOver(false);
+    setDragTargetFolderId(null);
+
+    if (!targetFolderId) {
+      onToast('Open one of the assigned folders first (or drop directly onto an assigned folder card) to upload files or folders.');
+      return;
+    }
+
+    const payload = await extractFromDataTransfer(e.dataTransfer);
+    await runDirectBatchUpload(payload, targetFolderId);
+  };
+
+  // Folder & File CRUD modal actions
+  const openCreateFolderModal = () => {
+    const parentMeta = currentFolderId ? folderMap.get(currentFolderId) : undefined;
+    setFolderModal({ mode: 'create' });
+    setFolderNameDraft('Untitled folder');
+    setFolderAccessScope(parentMeta?.accessScope || 'all');
+    setFolderBranch(parentMeta?.branch || (me.branch === 'All' ? 'All' : me.branch));
+    setFolderLocation(parentMeta?.location || (me.location === 'All' ? 'All' : me.location));
+    setFolderAllowedEmpIds(parentMeta?.allowedEmpIds || []);
+    setFolderDesc('');
+    setFolderErr(null);
+    // Open team assignment options automatically when creating a root assigned folder path
+    setFolderAdvOpen(!currentFolderId);
+  };
+
+  const openEditFolderModal = (folder: SharedFolderDoc) => {
+    setFolderModal({ mode: 'edit', folder });
+    setFolderNameDraft(folder.name);
+    setFolderAccessScope(folder.accessScope);
+    setFolderBranch(folder.branch);
+    setFolderLocation(folder.location);
+    setFolderAllowedEmpIds(folder.allowedEmpIds || []);
+    setFolderDesc(folder.description || '');
+    setFolderErr(null);
+    setFolderAdvOpen(true);
+  };
+
+  const handleSaveFolder = async () => {
+    const name = folderNameDraft.trim();
+    if (!name) {
+      setFolderErr('Name cannot be empty.');
+      return;
+    }
+    if (/[\\/:*?"<>|]/.test(name)) {
+      setFolderErr('Name cannot contain \\ / : * ? " < > |');
+      return;
+    }
+    if (folderModal?.mode === 'create') {
+      try {
+        await onCreateFolderRecord({
+          name,
+          parentId: currentFolderId,
+          driveFolderId: storageFolderUri || 'firebase_storage',
+          driveUrl: '',
+          branch: folderBranch,
+          location: folderLocation,
+          accessScope: folderAccessScope,
+          allowedEmpIds: folderAccessScope === 'selected' ? folderAllowedEmpIds : [],
+          description: folderDesc,
+        });
+        onToast('Folder created');
+        setFolderModal(null);
+      } catch (err: unknown) {
+        setFolderErr(err instanceof Error ? err.message : 'Could not create folder.');
+      }
+    } else if (folderModal?.mode === 'edit' && folderModal.folder) {
+      try {
+        await onUpdateFolderRecord({
+          folder: folderModal.folder,
+          name,
+          branch: folderBranch,
+          location: folderLocation,
+          accessScope: folderAccessScope,
+          allowedEmpIds: folderAccessScope === 'selected' ? folderAllowedEmpIds : [],
+          description: folderDesc,
+        });
+        onToast(`Renamed to “${name}”`);
+        setFolderModal(null);
+      } catch (err: unknown) {
+        setFolderErr(err instanceof Error ? err.message : 'Could not update folder.');
+      }
+    }
+  };
+
+  const openRenameModal = (item: { kind: 'folder'; folder: SharedFolderDoc } | { kind: 'file'; file: SharedFileDoc }) => {
+    setRenameModalItem(item);
+    setRenameDraft(item.kind === 'folder' ? item.folder.name : item.file.name);
+  };
+
+  const handleSaveRename = async () => {
+    if (!renameModalItem) return;
+    const name = renameDraft.trim();
+    if (!name || /[\\/:*?"<>|]/.test(name)) return;
+
+    try {
+      if (renameModalItem.kind === 'folder') {
+        const f = renameModalItem.folder;
+        await onUpdateFolderRecord({
+          folder: f,
+          name,
+          branch: f.branch,
+          location: f.location,
+          accessScope: f.accessScope,
+          allowedEmpIds: f.allowedEmpIds || [],
+          description: f.description || '',
+        });
+        onToast(`Renamed to “${name}”`);
+      } else {
+        const fl = renameModalItem.file;
+        await onUpdateFileRecord({
+          file: fl,
+          name,
+          folderId: fl.folderId,
+          branch: fl.branch,
+          location: fl.location,
+          category: fl.category,
+          description: fl.description || '',
+          accessScope: fl.accessScope,
+          allowedEmpIds: fl.allowedEmpIds || [],
+          allowDownload: fl.allowDownload !== false,
+        });
+        onToast(`Renamed to “${name}”`);
+      }
+      setRenameModalItem(null);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'Rename failed.');
+    }
+  };
+
+  // Recursive deletion
+  const collectRecursiveDeleteTargets = useCallback(
+    (rootFiles: SharedFileDoc[], rootFolders: SharedFolderDoc[]) => {
+      const folderIdsToDelete = new Set<string>();
+      rootFolders.forEach((f) => folderIdsToDelete.add(f.folderId));
+
+      let expanded = true;
+      while (expanded) {
+        expanded = false;
+        visibleFolders.forEach((f) => {
+          if (f.parentId && folderIdsToDelete.has(f.parentId) && !folderIdsToDelete.has(f.folderId)) {
+            folderIdsToDelete.add(f.folderId);
+            expanded = true;
+          }
+        });
+      }
+
+      const allFilesMap = new Map<string, SharedFileDoc>();
+      rootFiles.forEach((fl) => allFilesMap.set(fl.fileId, fl));
+      visibleFiles.forEach((fl) => {
+        if (fl.folderId && folderIdsToDelete.has(fl.folderId)) {
+          allFilesMap.set(fl.fileId, fl);
+        }
+      });
+
+      const allFoldersMap = new Map<string, SharedFolderDoc>();
+      visibleFolders.forEach((f) => {
+        if (folderIdsToDelete.has(f.folderId)) allFoldersMap.set(f.folderId, f);
+      });
+      rootFolders.forEach((f) => allFoldersMap.set(f.folderId, f));
+
+      const getDepth = (fld: SharedFolderDoc): number => {
+        let d = 0;
+        let cur: SharedFolderDoc | undefined = fld;
+        const seen = new Set<string>();
+        while (cur?.parentId && !seen.has(cur.parentId)) {
+          seen.add(cur.parentId);
+          d += 1;
+          cur = allFoldersMap.get(cur.parentId) || folderMap.get(cur.parentId);
+        }
+        return d;
+      };
+
+      const sortedFoldersDeepestFirst = Array.from(allFoldersMap.values()).sort(
+        (a, b) => getDepth(b) - getDepth(a)
+      );
+
+      return {
+        allFiles: Array.from(allFilesMap.values()),
+        allFolders: sortedFoldersDeepestFirst,
+      };
+    },
+    [visibleFolders, visibleFiles, folderMap]
+  );
+
+  const openDeleteModalForSingle = (item: { kind: 'folder'; folder: SharedFolderDoc } | { kind: 'file'; file: SharedFileDoc }) => {
+    setDeleteTarget({ kind: 'single', item });
+  };
+
+  const openBulkDeleteModal = () => {
+    const files: SharedFileDoc[] = [];
+    const folders: SharedFolderDoc[] = [];
+    selectedKeys.forEach((key) => {
+      const [type, id] = key.split(':');
+      if (type === 'folder') {
+        const f = folderMap.get(id);
+        if (f && canManageFolder(f)) folders.push(f);
+      } else {
+        const fl = fileMap.get(id);
+        if (fl && canManageFile(fl)) files.push(fl);
+      }
+    });
+    if (!files.length && !folders.length) {
+      onToast('Select items you have permission to delete.');
+      return;
+    }
+    setDeleteTarget({ kind: 'bulk', files, folders, skippedCount: selectedKeys.size - (files.length + folders.length) });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteProgress(null);
+
+    try {
+      let rootFiles: SharedFileDoc[] = [];
+      let rootFolders: SharedFolderDoc[] = [];
+
+      if (deleteTarget.kind === 'single') {
+        if (deleteTarget.item.kind === 'file') {
+          const fl = deleteTarget.item.file;
+          const isStorage = isFirebaseStoragePath(fl.driveFileId);
+          if (isStorage) {
+            invalidateCachedFileBlob(fl.driveFileId);
+            await Promise.all([deleteFirebaseStorageFile(fl.driveFileId), onDeleteFileRecord(fl, true)]);
+          } else {
+            await onDeleteFileRecord(fl, false);
+          }
+          if (viewerFile?.fileId === fl.fileId) setViewerFile(null);
+          onToast(`Deleted file "${fl.name}"`);
+          setSelectedKeys(new Set());
+          setDeleteTarget(null);
+          setDeleteBusy(false);
+          return;
+        } else {
+          rootFolders = [deleteTarget.item.folder];
+        }
+      } else {
+        rootFiles = deleteTarget.files;
+        rootFolders = deleteTarget.folders;
+      }
+
+      const { allFiles, allFolders } = collectRecursiveDeleteTargets(rootFiles, rootFolders);
+      const totalOps = allFiles.length + allFolders.length;
+      let completed = 0;
+
+      // Delete files concurrently (4 workers)
+      let fileIdx = 0;
+      const fileWorker = async () => {
+        while (true) {
+          const idx = fileIdx++;
+          if (idx >= allFiles.length) break;
+          const fl = allFiles[idx];
+          setDeleteProgress({ done: completed, total: totalOps, label: fl.name });
+          try {
+            const isStorage = isFirebaseStoragePath(fl.driveFileId);
+            if (isStorage) {
+              invalidateCachedFileBlob(fl.driveFileId);
+              await Promise.all([deleteFirebaseStorageFile(fl.driveFileId), onDeleteFileRecord(fl, true)]);
+            } else {
+              await onDeleteFileRecord(fl, false);
+            }
+            if (viewerFile?.fileId === fl.fileId) setViewerFile(null);
+          } catch {
+            // ignore partial failures
+          } finally {
+            completed++;
+          }
+        }
+      };
+
+      if (allFiles.length > 0) {
+        await Promise.all(Array.from({ length: Math.min(4, allFiles.length) }, () => fileWorker()));
+      }
+
+      // Delete folders deepest first
+      for (const f of allFolders) {
+        setDeleteProgress({ done: completed, total: totalOps, label: f.name });
+        try {
+          await onDeleteFolderRecord(f);
+        } catch {
+          // ignore
+        } finally {
+          completed++;
+        }
+      }
+
+      onToast('Deleted');
+      setSelectedKeys(new Set());
+      setDeleteTarget(null);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'Deletion failed.');
+    } finally {
+      setDeleteBusy(false);
+      setDeleteProgress(null);
+    }
+  };
+
+  // In-app File Preview loader
   const revokeViewerObjectUrl = useCallback(() => {
     if (viewerObjectUrlRef.current) {
       URL.revokeObjectURL(viewerObjectUrlRef.current);
@@ -695,105 +1333,12 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
     }
   }, []);
 
-  const prefetchFileOnHover = useCallback((file: SharedFileDoc) => {
-    if (!isFirebaseStoragePath(file.driveFileId)) return;
-    if (file.sizeBytes > 15 * 1024 * 1024) return;
-    const kind = getInAppPreviewKind(file.mimeType, file.name);
-    if (kind === 'video' || kind === 'audio') return;
-    void prefetchFirebaseStorageFile({
-      storagePath: file.driveFileId,
-      downloadUrl: file.webContentLink || file.webViewLink,
-      mimeType: file.mimeType,
-      sizeBytes: file.sizeBytes,
-    });
-  }, []);
-
-  const closeFileViewer = () => {
-    viewerReqIdRef.current += 1;
-    viewerDirectFallbackTriedRef.current = false;
-    revokeViewerObjectUrl();
-    setViewerFile(null);
-    setViewerPreviewUrl(null);
-    setViewerText('');
-    setViewerDraftText('');
-    setViewerEditingText(false);
-    setViewerConfirmSaveText(false);
-    setViewerSheets([]);
-    setViewerSheetIdx(0);
-    setViewerError(null);
-    setViewerLoading(false);
-  };
-
-  const fetchStoredFileBlob = async (file: SharedFileDoc): Promise<{ blob: Blob; contentType: string }> => {
-    if (isFirebaseStoragePath(file.driveFileId)) {
-      return fetchFirebaseStorageBlob({
-        storagePath: file.driveFileId,
-        downloadUrl: file.webContentLink || file.webViewLink,
-        mimeType: file.mimeType,
-      });
-    }
-    try {
-      return await fetchCompanyDriveFileBlob({
-        driveFileId: file.driveFileId,
-        firestoreDocId: file.fileId,
-        download: false,
-      });
-    } catch {
-      throw new Error(
-        'This older file was stored in Google Drive. Use "Modify / Replace" to upload a copy into Firebase Storage.'
-      );
-    }
-  };
-
-  const renderBlobIntoViewer = async (
-    file: SharedFileDoc,
-    blob: Blob,
-    contentType: string,
-    reqId: number
-  ) => {
-    if (viewerReqIdRef.current !== reqId) return;
-
-    if (!blob || blob.size === 0) {
-      setViewerError('This file is empty (0 bytes) in Firebase Storage.');
-      return;
-    }
-
-    const resolvedMime = inferMimeTypeFromFileName(file.name, contentType || file.mimeType);
-    const resolvedKind = getInAppPreviewKind(resolvedMime, file.name);
+  const renderBlobIntoViewer = async (file: SharedFileDoc, blob: Blob, contentType: string, reqId: number) => {
+    const resolvedKind = getInAppPreviewKind(contentType || file.mimeType, file.name);
     setViewerKind(resolvedKind);
 
-    if (resolvedKind !== 'text') {
-      const headText = (await blob.slice(0, 64).text()).trim().toLowerCase();
-      if (headText.startsWith('<!doctype html') || headText.startsWith('<html')) {
-        setViewerError('Could not load file bytes from Firebase Storage.');
-        return;
-      }
-      if (headText.startsWith('{"error"')) {
-        try {
-          const parsedErr = JSON.parse(await blob.text()) as { error?: string };
-          setViewerError(parsedErr.error || 'Could not load file preview from Firebase Storage.');
-        } catch {
-          setViewerError('Could not load file preview from Firebase Storage.');
-        }
-        return;
-      }
-    }
-
-    if (resolvedKind === 'image') {
-      const imgMime = resolvedMime.startsWith('image/')
-        ? resolvedMime
-        : inferMimeTypeFromFileName(file.name, 'image/jpeg');
-      const typedBlob = new Blob([blob], { type: imgMime });
-      const objUrl = URL.createObjectURL(typedBlob);
-      viewerObjectUrlRef.current = objUrl;
-      setViewerPreviewUrl(objUrl);
-    } else if (resolvedKind === 'pdf') {
-      const typedBlob = new Blob([blob], { type: 'application/pdf' });
-      const objUrl = URL.createObjectURL(typedBlob);
-      viewerObjectUrlRef.current = objUrl;
-      setViewerPreviewUrl(objUrl);
-    } else if (resolvedKind === 'video' || resolvedKind === 'audio') {
-      const typedBlob = new Blob([blob], { type: resolvedMime });
+    if (resolvedKind === 'image' || resolvedKind === 'pdf' || resolvedKind === 'video' || resolvedKind === 'audio') {
+      const typedBlob = new Blob([blob], { type: contentType || file.mimeType });
       const objUrl = URL.createObjectURL(typedBlob);
       viewerObjectUrlRef.current = objUrl;
       setViewerPreviewUrl(objUrl);
@@ -801,19 +1346,13 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
       const [arrayBuf, XLSX] = await Promise.all([blob.arrayBuffer(), import('xlsx')]);
       if (viewerReqIdRef.current !== reqId) return;
       const wb = XLSX.read(arrayBuf, { type: 'array' });
-      const sheets: ParsedSheetPreview[] = wb.SheetNames.map((sheetName) => {
-        const ws = wb.Sheets[sheetName];
-        const rawRows = XLSX.utils.sheet_to_json<unknown[]>(ws, {
-          header: 1,
-          defval: '',
-        });
-        const totalRows = rawRows.length;
-        const rows = rawRows
-          .slice(0, 500)
-          .map((r) => (Array.isArray(r) ? r.map((cell) => String(cell ?? '')) : []));
-        return { name: sheetName, rows, totalRows };
+      const parsedSheets: ParsedSheetPreview[] = wb.SheetNames.map((sn) => {
+        const ws = wb.Sheets[sn];
+        const rawRows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+        const rows = rawRows.slice(0, 400).map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? '')) : []));
+        return { name: sn, rows, totalRows: rawRows.length };
       });
-      setViewerSheets(sheets);
+      setViewerSheets(parsedSheets);
       setViewerSheetIdx(0);
     } else if (resolvedKind === 'text') {
       const txt = await blob.text();
@@ -823,9 +1362,9 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
     }
   };
 
-  const loadFileIntoViewer = useCallback(async (file: SharedFileDoc, forceBlobFetch = false) => {
+  const loadFileIntoViewer = async (file: SharedFileDoc, forceFetch = false) => {
     const reqId = ++viewerReqIdRef.current;
-    viewerDirectFallbackTriedRef.current = forceBlobFetch;
+    viewerDirectFallbackTriedRef.current = forceFetch;
     revokeViewerObjectUrl();
     setViewerPreviewUrl(null);
 
@@ -849,7 +1388,7 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
     const directUrl = (file.webContentLink || file.webViewLink || '').trim();
     const cached = isFirebase ? getCachedFileBlob(file.driveFileId) : null;
 
-    if (cached && !forceBlobFetch) {
+    if (cached && !forceFetch) {
       setViewerLoading(false);
       try {
         await renderBlobIntoViewer(file, cached.blob, cached.contentType, reqId);
@@ -861,70 +1400,30 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
       return;
     }
 
-    if (
-      !forceBlobFetch &&
-      isFirebase &&
-      isSafeHttpUrl(directUrl) &&
-      (kind === 'image' || kind === 'video' || kind === 'audio')
-    ) {
+    if (!forceFetch && isFirebase && isSafeHttpUrl(directUrl) && (kind === 'image' || kind === 'video' || kind === 'audio')) {
       setViewerPreviewUrl(directUrl);
-      setViewerLoading(false);
-      return;
-    }
-
-    if (kind === 'spreadsheet' && file.sizeBytes > 40 * 1024 * 1024) {
-      setViewerKind('binary');
-      setViewerLoading(false);
-      return;
-    }
-    if (kind === 'text' && file.sizeBytes > 15 * 1024 * 1024) {
-      setViewerKind('binary');
-      setViewerLoading(false);
-      return;
-    }
-    if ((kind === 'video' || kind === 'audio') && file.sizeBytes > 150 * 1024 * 1024) {
-      setViewerKind('binary');
       setViewerLoading(false);
       return;
     }
 
     setViewerLoading(true);
     try {
-      const { blob, contentType } = await fetchStoredFileBlob(file);
+      const { blob, contentType } = await fetchFirebaseStorageBlob({
+        storagePath: file.driveFileId,
+        downloadUrl: file.webContentLink || file.webViewLink,
+        mimeType: file.mimeType,
+      });
       await renderBlobIntoViewer(file, blob, contentType, reqId);
     } catch (err: unknown) {
       if (viewerReqIdRef.current !== reqId) return;
-      if (err instanceof FirebaseStorageSetupError) {
-        setStorageError(err.message);
-      }
-      setViewerError(
-        err instanceof Error ? err.message : 'Could not load file preview from Firebase Storage.'
-      );
+      if (err instanceof FirebaseStorageSetupError) setStorageError(err.message);
+      setViewerError(err instanceof Error ? err.message : 'Could not load file preview.');
     } finally {
-      if (viewerReqIdRef.current === reqId) {
-        setViewerLoading(false);
-      }
+      if (viewerReqIdRef.current === reqId) setViewerLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revokeViewerObjectUrl]);
-
-  const handleDirectMediaError = (fallbackMessage: string) => {
-    if (
-      viewerFile &&
-      !viewerDirectFallbackTriedRef.current &&
-      isFirebaseStoragePath(viewerFile.driveFileId) &&
-      viewerPreviewUrl &&
-      !viewerPreviewUrl.startsWith('blob:')
-    ) {
-      void loadFileIntoViewer(viewerFile, true);
-      return;
-    }
-    setViewerError(fallbackMessage);
   };
 
-  // In-app fast download directly from Firebase Storage
-  const handleInAppDownload = async (file: SharedFileDoc) => {
-    setDownloadingFileId(file.fileId);
+  const handleDownloadFile = async (file: SharedFileDoc) => {
     try {
       if (isFirebaseStoragePath(file.driveFileId)) {
         await downloadFirebaseStorageFile({
@@ -935,226 +1434,30 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
           sizeBytes: file.sizeBytes,
         });
       } else {
-        try {
-          await downloadCompanyDriveFile({
-            driveFileId: file.driveFileId,
-            firestoreDocId: file.fileId,
-            fileName: file.name,
-          });
-        } catch {
-          throw new Error(
-            'This older file is no longer in Google Drive. Use "Modify / Replace" to migrate it to Firebase Storage.'
-          );
-        }
+        await downloadCompanyDriveFile({
+          driveFileId: file.driveFileId,
+          firestoreDocId: file.fileId,
+          fileName: file.name,
+        });
       }
-      onToast(`Downloading "${file.name}"`);
-      void logAuditEvent({
-        actor: me.name,
-        actorUserId: me.empId,
-        category: 'Share',
-        action: `downloaded shared file "${file.name}"`,
-        target: file.fileId,
-      });
+      onToast(`Downloading ${file.name}`);
     } catch (err: unknown) {
-      if (err instanceof FirebaseStorageSetupError) {
-        setStorageError(err.message);
-      }
-      onToast(err instanceof Error ? err.message : 'Could not download file.');
-    } finally {
-      setDownloadingFileId(null);
+      onToast(err instanceof Error ? err.message : 'Download failed.');
     }
   };
 
-  // Inline rename handlers (F2 / Context Menu -> Rename)
-  const startInlineRename = (entity: SelectedEntity | null) => {
-    if (!entity || entity.kind === 'vault') return;
-    if (entity.kind === 'folder') {
-      const folder = folderMap.get(entity.id);
-      if (!folder || !canManageFolder(folder)) {
-        onToast('You do not have permission to rename this folder.');
-        return;
-      }
-      setRenamingEntity({ kind: 'folder', id: folder.folderId });
-      setRenameDraft(folder.name);
-    } else {
-      const file = fileMap.get(entity.id);
-      if (!file || !canManageFile(file)) {
-        onToast('You do not have permission to rename this file.');
-        return;
-      }
-      setRenamingEntity({ kind: 'file', id: file.fileId });
-      setRenameDraft(file.name);
-    }
-  };
-
-  const commitInlineRename = async () => {
-    if (!renamingEntity || renameBusy) return;
-    const target = renamingEntity;
-    const trimmed = renameDraft.trim();
-    setRenamingEntity(null);
-
-    if (!trimmed) return;
-
-    setRenameBusy(true);
-    try {
-      if (target.kind === 'folder') {
-        const folder = folderMap.get(target.id);
-        if (!folder || trimmed === folder.name) return;
-        await onUpdateFolderRecord({
-          folder,
-          name: trimmed,
-          parentId: folder.parentId,
-          branch: folder.branch,
-          location: folder.location,
-          accessScope: folder.accessScope,
-          allowedEmpIds: folder.allowedEmpIds || [],
-          description: folder.description || '',
-        });
-        onToast(`Renamed folder to "${trimmed}"`);
-      } else {
-        const file = fileMap.get(target.id);
-        if (!file || trimmed === file.name) return;
-        await onUpdateFileRecord({
-          file,
-          name: trimmed,
-          folderId: file.folderId,
-          branch: file.branch,
-          location: file.location,
-          category: file.category,
-          description: file.description || '',
-          accessScope: file.accessScope,
-          allowedEmpIds: file.allowedEmpIds || [],
-          allowDownload: file.allowDownload !== false,
-        });
-        onToast(`Renamed file to "${trimmed}"`);
-      }
-    } catch (err: unknown) {
-      onToast(err instanceof Error ? err.message : 'Rename failed.');
-    } finally {
-      setRenameBusy(false);
-    }
-  };
-
-  // Cut & Paste (Move file/folder in Firestore)
-  const handleCutSelected = (entity: SelectedEntity | null) => {
-    if (!entity || entity.kind === 'vault') return;
-    if (entity.kind === 'folder') {
-      const folder = folderMap.get(entity.id);
-      if (!folder || !canManageFolder(folder)) {
-        onToast('You do not have permission to move this folder.');
-        return;
-      }
-      setClipboardCut({ kind: 'folder', id: folder.folderId });
-      onToast(`Cut "${folder.name}" — open destination folder and click Paste`);
-    } else {
-      const file = fileMap.get(entity.id);
-      if (!file || !canManageFile(file)) {
-        onToast('You do not have permission to move this file.');
-        return;
-      }
-      setClipboardCut({ kind: 'file', id: file.fileId });
-      onToast(`Cut "${file.name}" — open destination folder and click Paste`);
-    }
-  };
-
-  const handlePasteMove = async () => {
-    if (!clipboardCut) return;
-    const cut = clipboardCut;
-    setClipboardCut(null);
-
-    try {
-      if (cut.kind === 'file') {
-        const file = fileMap.get(cut.id);
-        if (!file) return;
-        if (file.folderId === currentFolderId) {
-          onToast(`"${file.name}" is already in this folder.`);
-          return;
-        }
-        await onUpdateFileRecord({
-          file,
-          name: file.name,
-          folderId: currentFolderId,
-          branch: file.branch,
-          location: file.location,
-          category: file.category,
-          description: file.description || '',
-          accessScope: file.accessScope,
-          allowedEmpIds: file.allowedEmpIds || [],
-          allowDownload: file.allowDownload !== false,
-        });
-        setSelectedEntity({ kind: 'file', id: file.fileId });
-        onToast(`Moved "${file.name}" to ${getFolderPathLabel(currentFolderId)}`);
-      } else {
-        const folder = folderMap.get(cut.id);
-        if (!folder) return;
-        if (folder.parentId === currentFolderId) {
-          onToast(`"${folder.name}" is already in this folder.`);
-          return;
-        }
-        if (currentFolderId && getDescendantFolderIds(folder.folderId).has(currentFolderId)) {
-          onToast('Cannot move a folder inside itself or its subfolder.');
-          return;
-        }
-        await onUpdateFolderRecord({
-          folder,
-          name: folder.name,
-          parentId: currentFolderId,
-          branch: folder.branch,
-          location: folder.location,
-          accessScope: folder.accessScope,
-          allowedEmpIds: folder.allowedEmpIds || [],
-          description: folder.description || '',
-        });
-        setSelectedEntity({ kind: 'folder', id: folder.folderId });
-        onToast(`Moved "${folder.name}" to ${getFolderPathLabel(currentFolderId)}`);
-      }
-    } catch (err: unknown) {
-      onToast(err instanceof Error ? err.message : 'Move failed.');
-    }
-  };
-
-  const handleOpenEntity = useCallback(
-    (entity: SelectedEntity | null) => {
-      if (!entity) return;
-      if (entity.kind === 'vault') {
-        clearFilters();
-        navigateToFolder('');
-      } else if (entity.kind === 'folder') {
-        navigateToFolder(entity.id);
-      } else {
-        const file = fileMap.get(entity.id);
-        if (file) {
-          void logAuditEvent({
-            actor: me.name,
-            actorUserId: me.empId,
-            category: 'Share',
-            action: `opened shared file "${file.name}"`,
-            target: file.fileId,
-          });
-          void loadFileIntoViewer(file);
-        }
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fileMap, loadFileIntoViewer, navigateToFolder, me.name, me.empId]
-  );
-
-  // Save edited text directly to Firebase Storage
-  const handleConfirmSaveInlineText = async () => {
+  const handleSaveTextChanges = async () => {
     if (!viewerFile) return;
     setViewerSavingText(true);
-    setViewerError(null);
     try {
-      const mime = viewerFile.mimeType?.startsWith('text/')
-        ? viewerFile.mimeType
-        : 'text/plain';
+      const mime = viewerFile.mimeType?.startsWith('text/') ? viewerFile.mimeType : 'text/plain';
       const updatedBlob = new Blob([viewerDraftText], { type: mime });
-      const targetStoragePath = isFirebaseStoragePath(viewerFile.driveFileId)
+      const targetPath = isFirebaseStoragePath(viewerFile.driveFileId)
         ? viewerFile.driveFileId
         : buildShareStoragePath(viewerFile.fileId, viewerFile.name);
 
       const res = await replaceFirebaseStorageFile({
-        storagePath: targetStoragePath,
+        storagePath: targetPath,
         content: updatedBlob,
         fileName: viewerFile.name,
         mimeType: mime,
@@ -1173,9 +1476,6 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
         allowDownload: viewerFile.allowDownload !== false,
         sizeBytes: res.sizeBytes,
         mimeType: res.mimeType || mime,
-        ...(!isFirebaseStoragePath(viewerFile.driveFileId)
-          ? { driveFileId: res.storagePath }
-          : {}),
         webViewLink: res.downloadUrl,
         webContentLink: res.downloadUrl,
       });
@@ -1183,3711 +1483,858 @@ export const ShareFolderView: React.FC<ShareFolderViewProps> = ({
       setViewerText(viewerDraftText);
       setViewerEditingText(false);
       setViewerConfirmSaveText(false);
-      setViewerFile({
-        ...viewerFile,
-        driveFileId: res.storagePath,
-        webViewLink: res.downloadUrl,
-        webContentLink: res.downloadUrl,
-        sizeBytes: res.sizeBytes,
-        mimeType: res.mimeType || mime,
-      });
-      onToast(`Saved changes to "${viewerFile.name}" in Firebase Storage`);
-      void logAuditEvent({
-        actor: me.name,
-        actorUserId: me.empId,
-        category: 'Share',
-        action: `edited and saved text file "${viewerFile.name}" inline`,
-        target: viewerFile.fileId,
-      });
+      onToast(`Saved changes to "${viewerFile.name}"`);
     } catch (err: unknown) {
-      if (err instanceof FirebaseStorageSetupError) {
-        setStorageError(err.message);
-      }
-      setViewerError(err instanceof Error ? err.message : 'Could not save modified file.');
+      setViewerError(err instanceof Error ? err.message : 'Could not save file.');
       setViewerConfirmSaveText(false);
     } finally {
       setViewerSavingText(false);
     }
   };
 
-  // ===== UPLOAD MODAL HANDLERS =====
-  const openUploadModal = (prefillFiles?: File[]) => {
-    setQueuedFiles(prefillFiles || []);
-    setUpFolderId(currentFolderId);
-    setUpCategory('General');
-    setUpBranch(me.branch === 'All' ? 'All' : me.branch);
-    setUpLocation(me.location === 'All' ? 'All' : me.location);
-    setUpScope('all');
-    setUpAllowedEmpIds([]);
-    setUpAllowDownload(true);
-    setUpDescription('');
-    setUploadErr(null);
-    setUploadProgress(null);
-    setShowUploadModal(true);
-  };
-
-  const handleAddFiles = (files: FileList | File[]) => {
-    const incoming = Array.from(files).filter((f) => f.size >= 0);
-    if (!incoming.length) return;
-    setQueuedFiles((prev) => {
-      const existingKeys = new Set(prev.map((p) => `${p.name}_${p.size}_${p.lastModified}`));
-      const next = [...prev];
-      incoming.forEach((f) => {
-        const k = `${f.name}_${f.size}_${f.lastModified}`;
-        if (!existingKeys.has(k)) next.push(f);
-      });
-      return next;
-    });
-    setUploadErr(null);
-  };
-
-  const handleStartUpload = async () => {
-    if (!queuedFiles.length) {
-      setUploadErr('Please select at least one file to upload.');
-      return;
-    }
-    if (upScope === 'selected' && upAllowedEmpIds.length === 0) {
-      setUploadErr('Select at least one employee who should have access.');
-      return;
-    }
-
-    setUploading(true);
-    setUploadErr(null);
-    setStorageError(null);
-
-    try {
-      const totalCount = queuedFiles.length;
-      const totalBatchBytes = Math.max(
-        1,
-        queuedFiles.reduce((sum, f) => sum + (f.size || 0), 0)
-      );
-      const bytesPerFile = new Array<number>(totalCount).fill(0);
-      let completedCount = 0;
-      let nextIdx = 0;
-
-      const emitAggregateProgress = (activeFileName: string) => {
-        const transferred = bytesPerFile.reduce((sum, b) => sum + b, 0);
-        const pct = Math.min(
-          99,
-          Math.max(1, Math.round((transferred / totalBatchBytes) * 100))
-        );
-        setUploadProgress({
-          index: Math.min(totalCount, completedCount + 1),
-          total: totalCount,
-          fileName:
-            totalCount > 1
-              ? `${activeFileName} (${completedCount}/${totalCount} done)`
-              : activeFileName,
-          percent: completedCount === totalCount ? 100 : pct,
-          bytesTransferred: transferred,
-          totalBytes: totalBatchBytes,
-        });
-      };
-
-      setUploadProgress({
-        index: 1,
-        total: totalCount,
-        fileName: queuedFiles[0].name,
-        percent: 5,
-        bytesTransferred: 0,
-        totalBytes: totalBatchBytes,
-      });
-
-      const worker = async () => {
-        while (true) {
-          const i = nextIdx++;
-          if (i >= totalCount) return;
-
-          const file = queuedFiles[i];
-          const fileId = randomId('shf');
-
-          const storageRes = await uploadFileToFirebaseStorage({
-            file,
-            fileId,
-            fileName: file.name,
-            mimeType: file.type,
-            onProgress: (_percent, bytesTransferred) => {
-              bytesPerFile[i] = Math.min(file.size || bytesTransferred, bytesTransferred);
-              emitAggregateProgress(file.name);
-            },
-          });
-
-          try {
-            await onCreateFileRecord({
-              fileId,
-              folderId: upFolderId,
-              name: storageRes.name,
-              mimeType: storageRes.mimeType,
-              sizeBytes: storageRes.sizeBytes,
-              driveFileId: storageRes.storagePath,
-              webViewLink: storageRes.downloadUrl,
-              webContentLink: storageRes.downloadUrl,
-              branch: upScope === 'branch' ? upBranch : upBranch || 'All',
-              location: upScope === 'location' ? upLocation : upLocation || 'All',
-              category: upCategory,
-              description: upDescription,
-              accessScope: upScope,
-              allowedEmpIds: upScope === 'selected' ? upAllowedEmpIds : [],
-              allowDownload: upAllowDownload,
-            });
-          } catch (metaErr) {
-            await deleteFirebaseStorageFile(storageRes.storagePath).catch(() => {});
-            throw metaErr;
-          }
-
-          bytesPerFile[i] = file.size || 0;
-          completedCount++;
-          emitAggregateProgress(file.name);
-        }
-      };
-
-      const concurrency = Math.min(4, totalCount);
-      await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-      setShowUploadModal(false);
-      setQueuedFiles([]);
-      setUploadProgress(null);
-      onToast(
-        `Uploaded ${completedCount} file${completedCount > 1 ? 's' : ''} to Firebase Storage`
-      );
-    } catch (err: unknown) {
-      if (err instanceof FirebaseStorageSetupError) {
-        setStorageError(err.message);
-      }
-      setUploadErr(err instanceof Error ? err.message : 'Upload failed. Please try again.');
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  // ===== FOLDER CREATE / EDIT / MOVE MODAL HANDLERS =====
-  const openCreateFolderModal = () => {
-    setEditingFolder(null);
-    setFldName('');
-    setFldParentId(currentFolderId);
-    setFldBranch('All');
-    setFldLocation('All');
-    setFldScope('all');
-    setFldAllowedEmpIds([]);
-    setFldDescription('');
-    setFldErr(null);
-    setFolderModalMode('create');
-  };
-
-  const openEditFolderModal = (folder: SharedFolderDoc) => {
-    setEditingFolder(folder);
-    setFldName(folder.name);
-    setFldParentId(folder.parentId || '');
-    setFldBranch(folder.branch);
-    setFldLocation(folder.location);
-    setFldScope(folder.accessScope);
-    setFldAllowedEmpIds(folder.allowedEmpIds || []);
-    setFldDescription(folder.description || '');
-    setFldErr(null);
-    setFolderModalMode('edit');
-  };
-
-  const handleSaveFolder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = fldName.trim();
-    if (!cleanName) {
-      setFldErr('Folder name is required.');
-      return;
-    }
-    if (fldScope === 'selected' && fldAllowedEmpIds.length === 0) {
-      setFldErr('Select at least one employee for folder access.');
-      return;
-    }
-
-    setFldBusy(true);
-    setFldErr(null);
-    try {
-      if (folderModalMode === 'create') {
-        await onCreateFolderRecord({
-          name: cleanName,
-          parentId: fldParentId,
-          driveFolderId: '',
-          driveUrl: '',
-          branch: fldBranch,
-          location: fldLocation,
-          accessScope: fldScope,
-          allowedEmpIds: fldScope === 'selected' ? fldAllowedEmpIds : [],
-          description: fldDescription,
-        });
-        onToast(`Folder "${cleanName}" created`);
-      } else if (folderModalMode === 'edit' && editingFolder) {
-        await onUpdateFolderRecord({
-          folder: editingFolder,
-          name: cleanName,
-          parentId: fldParentId,
-          branch: fldBranch,
-          location: fldLocation,
-          accessScope: fldScope,
-          allowedEmpIds: fldScope === 'selected' ? fldAllowedEmpIds : [],
-          description: fldDescription,
-        });
-        onToast(`Folder "${cleanName}" updated`);
-      }
-      setFolderModalMode(null);
-      setEditingFolder(null);
-    } catch (err: unknown) {
-      setFldErr(err instanceof Error ? err.message : 'Could not save folder.');
-    } finally {
-      setFldBusy(false);
-    }
-  };
-
-  // ===== EDIT / MODIFY / REPLACE FILE MODAL HANDLERS =====
-  const openEditFileModal = (file: SharedFileDoc) => {
-    setEditingFile(file);
-    setEfName(file.name);
-    setEfFolderId(file.folderId || '');
-    setEfCategory(file.category || 'General');
-    setEfBranch(file.branch || 'All');
-    setEfLocation(file.location || 'All');
-    setEfScope(file.accessScope);
-    setEfAllowedEmpIds(file.allowedEmpIds || []);
-    setEfAllowDownload(file.allowDownload !== false);
-    setEfDescription(file.description || '');
-    setEfReplaceFile(null);
-    setEfReplacePct(null);
-    setEfErr(null);
-  };
-
-  const handleSaveEditFile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingFile) return;
-    const cleanName = efName.trim();
-    if (!cleanName) {
-      setEfErr('File name is required.');
-      return;
-    }
-    if (efScope === 'selected' && efAllowedEmpIds.length === 0) {
-      setEfErr('Select at least one employee for file access.');
-      return;
-    }
-
-    setEfBusy(true);
-    setEfErr(null);
-    try {
-      let nextSizeBytes: number | undefined;
-      let nextMimeType: string | undefined;
-      let nextDriveFileId: string | undefined;
-      let nextDownloadUrl: string | undefined;
-
-      if (efReplaceFile) {
-        const targetPath = isFirebaseStoragePath(editingFile.driveFileId)
-          ? editingFile.driveFileId
-          : buildShareStoragePath(editingFile.fileId, cleanName);
-        const replaced = await replaceFirebaseStorageFile({
-          storagePath: targetPath,
-          content: efReplaceFile,
-          fileName: cleanName,
-          mimeType: efReplaceFile.type || editingFile.mimeType || 'application/octet-stream',
-          onProgress: (pct) => setEfReplacePct(pct),
-        });
-        nextSizeBytes = replaced.sizeBytes;
-        nextMimeType = replaced.mimeType || efReplaceFile.type || editingFile.mimeType;
-        nextDownloadUrl = replaced.downloadUrl;
-        if (!isFirebaseStoragePath(editingFile.driveFileId)) {
-          nextDriveFileId = replaced.storagePath;
-        }
-      }
-
-      await onUpdateFileRecord({
-        file: editingFile,
-        name: cleanName,
-        folderId: efFolderId,
-        branch: efBranch,
-        location: efLocation,
-        category: efCategory,
-        description: efDescription,
-        accessScope: efScope,
-        allowedEmpIds: efScope === 'selected' ? efAllowedEmpIds : [],
-        allowDownload: efAllowDownload,
-        sizeBytes: nextSizeBytes,
-        mimeType: nextMimeType,
-        ...(nextDriveFileId ? { driveFileId: nextDriveFileId } : {}),
-        ...(nextDownloadUrl
-          ? { webViewLink: nextDownloadUrl, webContentLink: nextDownloadUrl }
-          : {}),
-      });
-
-      const updatedDoc: SharedFileDoc = {
-        ...editingFile,
-        name: cleanName,
-        folderId: efFolderId,
-        branch: efBranch,
-        location: efLocation,
-        category: efCategory,
-        description: efDescription,
-        accessScope: efScope,
-        allowedEmpIds: efScope === 'selected' ? efAllowedEmpIds : [],
-        allowDownload: efAllowDownload,
-        sizeBytes: nextSizeBytes ?? editingFile.sizeBytes,
-        mimeType: nextMimeType ?? editingFile.mimeType,
-        driveFileId: nextDriveFileId ?? editingFile.driveFileId,
-        webViewLink: nextDownloadUrl ?? editingFile.webViewLink,
-        webContentLink: nextDownloadUrl ?? editingFile.webContentLink,
-      };
-
-      const wasViewing = viewerFile?.fileId === editingFile.fileId;
-      setEditingFile(null);
-      setEfReplaceFile(null);
-      setEfReplacePct(null);
-      onToast(
-        efReplaceFile
-          ? `Modified & replaced "${cleanName}" in Firebase Storage`
-          : `Updated "${cleanName}"`
-      );
-      if (wasViewing) {
-        void loadFileIntoViewer(updatedDoc);
-      }
-    } catch (err: unknown) {
-      if (err instanceof FirebaseStorageSetupError) {
-        setStorageError(err.message);
-      }
-      setEfErr(err instanceof Error ? err.message : 'Could not update file.');
-    } finally {
-      setEfBusy(false);
-    }
-  };
-
-  // ===== EXPLICIT DELETE CONFIRMATION HANDLERS =====
-  const requestDeleteFile = (file: SharedFileDoc) => {
-    setDeleteTarget({ kind: 'file', file });
-    setDeleteErr(null);
-  };
-
-  const requestDeleteFolder = (folder: SharedFolderDoc) => {
-    if (!canDeleteFolder(folder)) {
-      onToast('Only Developer, Company Owner, and Finalizer can delete folders.');
-      return;
-    }
-    setDeleteTarget({ kind: 'folder', folder });
-    setDeleteErr(null);
-  };
-
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
-    setDeleteBusy(true);
-    setDeleteErr(null);
-    try {
-      if (deleteTarget.kind === 'file') {
-        const target = deleteTarget.file;
-        const isStorageFile = isFirebaseStoragePath(target.driveFileId);
-        if (isStorageFile) {
-          invalidateCachedFileBlob(target.driveFileId);
-          await Promise.all([
-            deleteFirebaseStorageFile(target.driveFileId),
-            onDeleteFileRecord(target, true),
-          ]);
-        } else {
-          await onDeleteFileRecord(target, false);
-        }
-        if (viewerFile?.fileId === target.fileId) {
-          closeFileViewer();
-        }
-        if (selectedEntity?.kind === 'file' && selectedEntity.id === target.fileId) {
-          setSelectedEntity(null);
-        }
-        onToast(
-          isStorageFile
-            ? `Deleted "${target.name}" from Firebase Storage`
-            : `Removed "${target.name}" from Share Folder`
-        );
-      } else {
-        const folder = deleteTarget.folder;
-        const childFiles = sharedFiles.filter((f) => f.folderId === folder.folderId);
-        const childFolders = sharedFolders.filter((f) => f.parentId === folder.folderId);
-        if (childFiles.length > 0 || childFolders.length > 0) {
-          setDeleteErr(
-            `This folder still contains ${childFolders.length} subfolder(s) and ${childFiles.length} file(s). Move or delete them first.`
-          );
-          setDeleteBusy(false);
-          return;
-        }
-        await onDeleteFolderRecord(folder);
-        if (currentFolderId === folder.folderId) {
-          navigateToFolder(folder.parentId || '');
-        }
-        if (selectedEntity?.kind === 'folder' && selectedEntity.id === folder.folderId) {
-          setSelectedEntity(null);
-        }
-        onToast(`Deleted folder "${folder.name}"`);
-      }
-      setDeleteTarget(null);
-    } catch (err: unknown) {
-      if (err instanceof FirebaseStorageSetupError) {
-        setStorageError(err.message);
-      }
-      setDeleteErr(err instanceof Error ? err.message : 'Delete failed.');
-    } finally {
-      setDeleteBusy(false);
-    }
-  };
-
-  const toggleEmpSelection = (
-    empId: string,
-    list: string[],
-    setter: React.Dispatch<React.SetStateAction<string[]>>
-  ) => {
-    setter(list.includes(empId) ? list.filter((id) => id !== empId) : [...list, empId]);
-  };
-
-  const blockedParentIds = useMemo(() => {
-    if (folderModalMode === 'edit' && editingFolder) {
-      return getDescendantFolderIds(editingFolder.folderId);
-    }
-    return new Set<string>();
-  }, [folderModalMode, editingFolder, getDescendantFolderIds]);
-
-  // Windows Explorer keyboard shortcuts (only when no modal/input is focused)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        viewerFile ||
-        showUploadModal ||
-        folderModalMode ||
-        editingFile ||
-        deleteTarget ||
-        renamingEntity ||
-        editingAddress
-      ) {
-        if (e.key === 'Escape') {
-          setFlyout(null);
-        }
-        return;
-      }
-
-      const tag = (document.activeElement?.tagName || '').toUpperCase();
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-      if (e.altKey && e.key === 'ArrowLeft') {
-        e.preventDefault();
-        goBack();
-      } else if (e.altKey && e.key === 'ArrowRight') {
-        e.preventDefault();
-        goForward();
-      } else if (e.key === 'Backspace') {
-        e.preventDefault();
-        goUp();
-      } else if (e.key === 'Enter' && selectedEntity) {
-        e.preventDefault();
-        handleOpenEntity(selectedEntity);
-      } else if (e.key === 'F2' && selectedEntity && selectedEntity.kind !== 'vault') {
-        e.preventDefault();
-        startInlineRename(selectedEntity);
-      } else if (e.key === 'Delete' && selectedEntity && selectedEntity.kind !== 'vault') {
-        e.preventDefault();
-        if (selectedEntity.kind === 'folder') {
-          const fld = folderMap.get(selectedEntity.id);
-          if (fld && canDeleteFolder(fld)) requestDeleteFolder(fld);
-        } else {
-          const fl = fileMap.get(selectedEntity.id);
-          if (fl && canManageFile(fl)) requestDeleteFile(fl);
-        }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && selectedEntity) {
-        e.preventDefault();
-        handleCutSelected(selectedEntity);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && clipboardCut) {
-        e.preventDefault();
-        void handlePasteMove();
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        openCreateFolderModal();
-      } else if (e.key === 'Escape') {
-        setFlyout(null);
-        setSelectedEntity(null);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    viewerFile,
-    showUploadModal,
-    folderModalMode,
-    editingFile,
-    deleteTarget,
-    renamingEntity,
-    editingAddress,
-    selectedEntity,
-    clipboardCut,
-    goBack,
-    goForward,
-    goUp,
-    handleOpenEntity,
-  ]);
-
-  // Selected objects for Toolbar, Details Inspector & Status Bar
-  const selectedFolder =
-    selectedEntity?.kind === 'folder' ? folderMap.get(selectedEntity.id) || null : null;
-  const selectedFile =
-    selectedEntity?.kind === 'file' ? fileMap.get(selectedEntity.id) || null : null;
-  const isVaultSelected = selectedEntity?.kind === 'vault';
-
-  const inspectorSubject = selectedFile
-    ? { kind: 'file' as const, file: selectedFile }
-    : selectedFolder
-    ? { kind: 'folder' as const, folder: selectedFolder }
-    : isVaultSelected
-    ? { kind: 'vault' as const }
-    : currentFolder
-    ? { kind: 'folder' as const, folder: currentFolder }
-    : { kind: 'vault' as const };
-
-  const visibleItemsCount =
-    (isRootOverview ? displayedFolders.length + 1 : displayedFolders.length) +
-    displayedFiles.length;
-
-  const commitAddressNavigation = () => {
-    setEditingAddress(false);
-    const segments = addressDraft
-      .split(/[>\\/]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const lastSeg = segments[segments.length - 1]?.toLowerCase() || '';
-    if (
-      !lastSeg ||
-      lastSeg === 'shared drives' ||
-      lastSeg === 'share folder' ||
-      lastSeg === 'root' ||
-      lastSeg.includes('krushna kejmin project')
-    ) {
-      clearFilters();
-      navigateToFolder('');
-      return;
-    }
-    const matched = visibleFolders.find((f) => f.name.toLowerCase() === lastSeg);
-    if (matched) {
-      navigateToFolder(matched.folderId);
-    } else {
-      onToast(`Could not find folder "${addressDraft}".`);
-    }
-  };
-
-  const openContextMenuAt = (
-    e: React.MouseEvent,
-    entity: SelectedEntity
-  ) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setSelectedEntity(entity);
-    setFlyout({ kind: 'item', x: e.clientX, y: e.clientY, entity });
-  };
-
-  const openBlankContextMenuAt = (e: React.MouseEvent) => {
-    e.preventDefault();
-    setSelectedEntity(null);
-    setFlyout({ kind: 'blank', x: e.clientX, y: e.clientY });
-  };
-
-  const renderSortIndicator = (col: SortColumn) => {
-    if (sortCol !== col) return null;
-    return sortDir === 'asc' ? (
-      <svg width="10" height="6" viewBox="0 0 10 6" fill="none" className="text-blue-600 dark:text-blue-400">
-        <path d="M1 5L5 1L9 5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      </svg>
-    ) : (
-      <svg width="10" height="6" viewBox="0 0 10 6" fill="none" className="text-blue-600 dark:text-blue-400">
-        <path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      </svg>
-    );
-  };
-
-  // Render the Files & Subfolders Explorer View (Details Table or Tiles Grid)
-  const renderItemsExplorer = (includeSubfoldersInList: boolean) => {
-    const foldersInList = includeSubfoldersInList ? displayedFolders : [];
-    const totalCount = foldersInList.length + displayedFiles.length;
-
-    if (totalCount === 0) {
-      return (
-        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/50 py-12 px-4 text-center">
-          <div className="text-[14.5px] font-semibold text-slate-800 dark:text-slate-100">
-            {hasGlobalFilter
-              ? 'No items match your search or filters.'
-              : currentFolder
-              ? `No files or subfolders in "${currentFolder.name}" yet.`
-              : 'No files uploaded yet.'}
-          </div>
-          <div className="mt-1 text-[12.5px] text-slate-700 dark:text-slate-300">
-            {hasGlobalFilter
-              ? 'Clear search or filters to browse all folders and files.'
-              : 'Drag and drop files here, or upload unlimited documents directly to Firebase Storage.'}
-          </div>
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
-            {hasGlobalFilter ? (
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="h-8 px-4 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-              >
-                Clear filters
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openUploadModal()}
-                  className="h-8 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  Upload Files
-                </button>
-                <button
-                  type="button"
-                  onClick={openCreateFolderModal}
-                  className="h-8 px-4 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                >
-                  + New Folder
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      );
-    }
-
-    if (viewMode === 'tiles') {
-      return (
-        <div className="sh-tiles-grid pt-1">
-          {foldersInList.map((folder) => {
-            const isSelected =
-              selectedEntity?.kind === 'folder' && selectedEntity.id === folder.folderId;
-            const isRenaming =
-              renamingEntity?.kind === 'folder' && renamingEntity.id === folder.folderId;
-            const isCut =
-              clipboardCut?.kind === 'folder' && clipboardCut.id === folder.folderId;
-            const stats = getFolderStats(folder.folderId);
-            const deletable = canDeleteFolder(folder);
-
-            return (
-              <div
-                key={folder.folderId}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedEntity({ kind: 'folder', id: folder.folderId });
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  if (!isRenaming) navigateToFolder(folder.folderId);
-                }}
-                onContextMenu={(e) =>
-                  openContextMenuAt(e, { kind: 'folder', id: folder.folderId })
-                }
-                className={`group flex items-center gap-3 p-3 rounded-xl border transition-all duration-150 cursor-pointer ${
-                  isSelected
-                    ? 'bg-blue-50/90 dark:bg-blue-950/50 border-blue-500 shadow-xs'
-                    : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 hover:border-slate-300 dark:hover:border-slate-600 hover:shadow-md hover:-translate-y-0.5'
-                } ${isCut ? 'opacity-50' : ''}`}
-              >
-                <div className="w-9 h-9 flex items-center justify-center shrink-0">
-                  <FolderSvg size={32} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  {isRenaming ? (
-                    <input
-                      ref={inlineRenameInputRef}
-                      type="text"
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void commitInlineRename();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setRenamingEntity(null);
-                        }
-                      }}
-                      onBlur={() => void commitInlineRename()}
-                      className="w-full h-6 px-1.5 rounded border border-blue-500 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-slate-100 outline-none select-text"
-                    />
-                  ) : (
-                    <div
-                      className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate"
-                      title={folder.name}
-                    >
-                      {folder.name}
-                    </div>
-                  )}
-                  <div className="text-[11.5px] text-slate-700 dark:text-slate-300 truncate mt-0.5">
-                    File folder · {stats.directFiles} files
-                  </div>
-                </div>
-                {deletable && !isRenaming && (
-                  <button
-                    type="button"
-                    title="Delete folder"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      requestDeleteFolder(folder);
-                    }}
-                    className={`${
-                      isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                    } w-7 h-7 rounded-md border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-500 hover:text-red-600 hover:border-red-400 dark:text-slate-300 dark:hover:text-red-400 flex items-center justify-center shrink-0 transition-opacity cursor-pointer`}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                      <path
-                        d="M3 4.5H13M6 4.5V3H10V4.5M5 4.5V13H11V4.5"
-                        stroke="currentColor"
-                        strokeWidth="1.3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                )}
-              </div>
-            );
-          })}
-
-          {displayedFiles.map((file) => {
-            const isSelected =
-              selectedEntity?.kind === 'file' && selectedEntity.id === file.fileId;
-            const isRenaming =
-              renamingEntity?.kind === 'file' && renamingEntity.id === file.fileId;
-            const isCut = clipboardCut?.kind === 'file' && clipboardCut.id === file.fileId;
-            const canDownload = file.allowDownload !== false || canManageFile(file);
-
-            return (
-              <div
-                key={file.fileId}
-                onMouseEnter={() => prefetchFileOnHover(file)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedEntity({ kind: 'file', id: file.fileId });
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  if (!isRenaming) void loadFileIntoViewer(file);
-                }}
-                onContextMenu={(e) => openContextMenuAt(e, { kind: 'file', id: file.fileId })}
-                className={`group flex items-center gap-3 p-3 rounded-xl border transition-all duration-150 cursor-pointer ${
-                  isSelected
-                    ? 'bg-blue-50/90 dark:bg-blue-950/50 border-blue-500 shadow-xs'
-                    : 'bg-white dark:bg-slate-800/80 border-slate-200 dark:border-slate-700/80 hover:border-slate-300 dark:hover:border-slate-600 hover:shadow-md hover:-translate-y-0.5'
-                } ${isCut ? 'opacity-50' : ''}`}
-              >
-                <div className="w-9 h-9 flex items-center justify-center shrink-0">
-                  <FileTypeSvg mimeType={file.mimeType} fileName={file.name} size={32} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  {isRenaming ? (
-                    <input
-                      ref={inlineRenameInputRef}
-                      type="text"
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void commitInlineRename();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setRenamingEntity(null);
-                        }
-                      }}
-                      onBlur={() => void commitInlineRename()}
-                      className="w-full h-6 px-1.5 rounded border border-blue-500 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-slate-100 outline-none select-text"
-                    />
-                  ) : (
-                    <div
-                      className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate"
-                      title={file.name}
-                    >
-                      {file.name}
-                    </div>
-                  )}
-                  <div className="text-[11.5px] text-slate-700 dark:text-slate-300 truncate mt-0.5 tabular-nums">
-                    {describeFileType(file.mimeType, file.name)} · {formatFileSize(file.sizeBytes)}
-                  </div>
-                </div>
-                {canDownload && (
-                  <button
-                    type="button"
-                    title="Download file"
-                    disabled={downloadingFileId === file.fileId}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleInAppDownload(file);
-                    }}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-7 h-7 rounded-md border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-200 hover:text-blue-600 hover:border-blue-400 flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                      <path
-                        d="M8 2.5V10.5M8 10.5L5 7.5M8 10.5L11 7.5M3 13H13"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      );
-    }
-
-    // Authentic Windows 11 Details List Table
-    return (
-      <div className="w-full min-w-[812px] bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700/80 rounded-xl shadow-xs px-2 pt-1.5 pb-2.5">
-        <div className="sh-details-row h-9 border-b border-slate-200 dark:border-slate-700/80 text-[12px] font-semibold text-slate-700 dark:text-slate-300 sticky top-0 bg-white dark:bg-slate-900 z-5">
-          <button
-            type="button"
-            onClick={() => toggleSortColumn('name')}
-            className="flex items-center justify-between h-6 px-3 border-r border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer text-left"
-          >
-            <span>Name</span>
-            {renderSortIndicator('name')}
-          </button>
-          <button
-            type="button"
-            onClick={() => toggleSortColumn('modified')}
-            className="flex items-center justify-between h-6 px-3 border-r border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer text-left"
-          >
-            <span>Date modified</span>
-            {renderSortIndicator('modified')}
-          </button>
-          <button
-            type="button"
-            onClick={() => toggleSortColumn('type')}
-            className="flex items-center justify-between h-6 px-3 border-r border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer text-left"
-          >
-            <span>Type</span>
-            {renderSortIndicator('type')}
-          </button>
-          <button
-            type="button"
-            onClick={() => toggleSortColumn('sizeBytes')}
-            className="flex items-center justify-end gap-1.5 h-6 px-3 border-r border-slate-200/80 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer text-right"
-          >
-            {renderSortIndicator('sizeBytes')}
-            <span>Size</span>
-          </button>
-          <div className="h-6 px-3 flex items-center justify-end text-right">Actions</div>
-        </div>
-
-        <div className="flex flex-col gap-0.5 mt-1.5">
-          {foldersInList.map((folder) => {
-            const isSelected =
-              selectedEntity?.kind === 'folder' && selectedEntity.id === folder.folderId;
-            const isRenaming =
-              renamingEntity?.kind === 'folder' && renamingEntity.id === folder.folderId;
-            const isCut =
-              clipboardCut?.kind === 'folder' && clipboardCut.id === folder.folderId;
-            const manageable = canManageFolder(folder);
-            const deletable = canDeleteFolder(folder);
-            const stats = getFolderStats(folder.folderId);
-
-            return (
-              <div
-                key={folder.folderId}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedEntity({ kind: 'folder', id: folder.folderId });
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  if (!isRenaming) navigateToFolder(folder.folderId);
-                }}
-                onContextMenu={(e) =>
-                  openContextMenuAt(e, { kind: 'folder', id: folder.folderId })
-                }
-                className={`group sh-details-row h-[40px] rounded-lg border text-[13px] transition-colors cursor-default ${
-                  isSelected
-                    ? 'bg-blue-50/90 dark:bg-blue-950/55 border-blue-300 dark:border-blue-700'
-                    : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
-                } ${isCut ? 'opacity-50' : ''}`}
-              >
-                <div className="flex items-center gap-2.5 px-3 min-w-0">
-                  <span className="shrink-0 flex items-center">
-                    <FolderSvg size={19} />
-                  </span>
-                  {isRenaming ? (
-                    <input
-                      ref={inlineRenameInputRef}
-                      type="text"
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void commitInlineRename();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setRenamingEntity(null);
-                        }
-                      }}
-                      onBlur={() => void commitInlineRename()}
-                      className="flex-1 min-w-[100px] h-6 px-2 rounded border border-blue-500 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-slate-100 outline-none select-text"
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigateToFolder(folder.folderId);
-                      }}
-                      className="text-left font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 truncate cursor-pointer"
-                      title={folder.name}
-                    >
-                      {folder.name}
-                    </button>
-                  )}
-                </div>
-                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
-                  {formatDateTimeExplorer(folder.updatedAt || folder.createdAt)}
-                </div>
-                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate">
-                  File folder · {stats.directFiles} items
-                </div>
-                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 text-right tabular-nums">
-                  {stats.recursiveBytes > 0 ? formatFileSize(stats.recursiveBytes) : '—'}
-                </div>
-                <div className="px-2.5 flex items-center justify-end gap-1.5 whitespace-nowrap">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      navigateToFolder(folder.folderId);
-                    }}
-                    className="h-6 px-2.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 transition-colors cursor-pointer"
-                  >
-                    Open
-                  </button>
-                  {manageable && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openEditFolderModal(folder);
-                      }}
-                      className="h-6 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-600 dark:text-slate-300 hover:border-slate-400 transition-colors cursor-pointer"
-                    >
-                      Edit
-                    </button>
-                  )}
-                  {deletable && (
-                    <button
-                      type="button"
-                      title="Delete folder"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        requestDeleteFolder(folder);
-                      }}
-                      className="h-6 px-2 rounded border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 hover:border-red-400 transition-colors cursor-pointer"
-                    >
-                      Delete
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-
-          {displayedFiles.map((file) => {
-            const isSelected =
-              selectedEntity?.kind === 'file' && selectedEntity.id === file.fileId;
-            const isRenaming =
-              renamingEntity?.kind === 'file' && renamingEntity.id === file.fileId;
-            const isCut = clipboardCut?.kind === 'file' && clipboardCut.id === file.fileId;
-            const manageable = canManageFile(file);
-            const canDownload = file.allowDownload !== false || manageable;
-            const parentFld = file.folderId ? folderMap.get(file.folderId) : null;
-
-            return (
-              <div
-                key={file.fileId}
-                onMouseEnter={() => prefetchFileOnHover(file)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedEntity({ kind: 'file', id: file.fileId });
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  if (!isRenaming) void loadFileIntoViewer(file);
-                }}
-                onContextMenu={(e) => openContextMenuAt(e, { kind: 'file', id: file.fileId })}
-                className={`group sh-details-row h-[40px] rounded-lg border text-[13px] transition-colors cursor-default ${
-                  isSelected
-                    ? 'bg-blue-50/90 dark:bg-blue-950/55 border-blue-300 dark:border-blue-700'
-                    : 'border-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
-                } ${isCut ? 'opacity-50' : ''}`}
-              >
-                <div className="flex items-center gap-2.5 px-3 min-w-0">
-                  <span className="shrink-0 flex items-center">
-                    <FileTypeSvg mimeType={file.mimeType} fileName={file.name} size={19} />
-                  </span>
-                  {isRenaming ? (
-                    <input
-                      ref={inlineRenameInputRef}
-                      type="text"
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void commitInlineRename();
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setRenamingEntity(null);
-                        }
-                      }}
-                      onBlur={() => void commitInlineRename()}
-                      className="flex-1 min-w-[100px] h-6 px-2 rounded border border-blue-500 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-slate-100 outline-none select-text"
-                    />
-                  ) : (
-                    <div className="min-w-0 flex-1 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void loadFileIntoViewer(file);
-                        }}
-                        className="text-left font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 truncate cursor-pointer"
-                        title={`View "${file.name}"`}
-                      >
-                        {file.name}
-                      </button>
-                      {parentFld && (hasGlobalFilter || !currentFolderId) && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            clearFilters();
-                            navigateToFolder(parentFld.folderId);
-                          }}
-                          className="hidden sm:inline-block shrink-0 text-[11px] text-blue-600 dark:text-blue-400 hover:underline truncate max-w-[120px] cursor-pointer"
-                          title={`Open ${parentFld.name}`}
-                        >
-                          / {parentFld.name}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
-                  {formatDateTimeExplorer(file.updatedAt || file.createdAt)}
-                </div>
-
-                <div
-                  className="px-3 text-[12.5px] text-slate-700 dark:text-slate-300 truncate"
-                  title={`${describeFileType(file.mimeType, file.name)} · ${file.uploadedBy}`}
-                >
-                  {describeFileType(file.mimeType, file.name)}
-                </div>
-
-                <div className="px-3 text-[12.5px] text-slate-600 dark:text-slate-300 text-right tabular-nums whitespace-nowrap">
-                  {formatFileSize(file.sizeBytes)}
-                </div>
-
-                <div className="px-2.5 flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void loadFileIntoViewer(file);
-                    }}
-                    className="h-6 px-2.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11.5px] font-medium transition-colors cursor-pointer"
-                  >
-                    View
-                  </button>
-                  {canDownload && (
-                    <button
-                      type="button"
-                      disabled={downloadingFileId === file.fileId}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleInAppDownload(file);
-                      }}
-                      className="h-6 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 disabled:opacity-50 transition-colors cursor-pointer"
-                    >
-                      {downloadingFileId === file.fileId ? '...' : 'Save'}
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  };
+  // Stats summary calculations
+  const totalFilesCount = visibleFiles.length;
+  const totalFoldersCount = visibleFolders.length;
+  const totalStorageBytes = visibleFiles.reduce((sum, f) => sum + (f.sizeBytes || 0), 0);
+  const currentItemsCount = displayedItems.length;
 
   return (
-    <div
-      id="v-share"
-      className="view on"
-      style={{
-        fontFamily:
-          '"Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif',
-      }}
-    >
-      <div
-        className={`sh-win11 flex flex-col rounded-xl border border-slate-200 dark:border-slate-700/80 bg-[#f8fafc] dark:bg-slate-900 shadow-sm overflow-hidden h-[calc(100vh-110px)] min-h-[540px] select-none ${
-          dragActive ? 'ring-2 ring-blue-500 ring-offset-2 dark:ring-offset-slate-900' : ''
-        }`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (canUploadHere) setDragActive(true);
-        }}
-        onDragLeave={(e) => {
-          if (e.currentTarget === e.target) setDragActive(false);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragActive(false);
-          if (e.dataTransfer.files?.length) {
-            openUploadModal(Array.from(e.dataTransfer.files));
-          }
-        }}
-      >
-        {/* =================================================================
-            1. TOP NAVIGATION & BREADCRUMB ADDRESS BAR (WINDOWS 11 FLUENT)
-           ================================================================= */}
-        <header className="flex items-center gap-2.5 px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex-wrap z-10">
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              disabled={navHistoryIdx <= 0}
-              onClick={goBack}
-              title="Back (Alt + Left Arrow)"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:text-slate-300 dark:disabled:text-slate-600 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
-            >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M14 8H2.5M2.5 8L7.5 3M2.5 8L7.5 13"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              disabled={navHistoryIdx >= navHistory.length - 1}
-              onClick={goForward}
-              title="Forward (Alt + Right Arrow)"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:text-slate-300 dark:disabled:text-slate-600 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
-            >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M2 8H13.5M13.5 8L8.5 3M13.5 8L8.5 13"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              disabled={!currentFolderId}
-              onClick={goUp}
-              title="Up to parent folder (Backspace)"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:text-slate-300 dark:disabled:text-slate-600 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
-            >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M8 14V2.5M8 2.5L3 7.5M8 2.5L13 7.5"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedEntity(null);
-                onToast('Synced with Firebase Storage');
-              }}
-              title="Refresh"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M13.5 8A5.5 5.5 0 1 1 11.8 4.05M13.5 2.5V5.5H10.5"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
+    <div id="v-share" ref={rootContainerRef} className="view on">
+      <div className="sf-root">
+        {/* Hero Banner */}
+        <section className="sf-hero">
+          <div>
+            <span className="sf-pill">
+              <span className="sf-dot"></span>SHIFT ACTIVE · IN 09:22 · {(me.branch || 'ALL').toUpperCase()}
+            </span>
+            <h1>Share Folder</h1>
+            <p>Upload, organise and share files &amp; folders with your departments.</p>
+            <p className="sf-hero-date">Saturday, 5 December 2026 · IST</p>
           </div>
+        </section>
 
-          {/* Breadcrumb Address Bar */}
+        {/* KPI Stats Cards */}
+        <section className="sf-stats">
+          <div className="sf-card sf-stat">
+            <span>Total files</span>
+            <div className="sf-n">{totalFilesCount}</div>
+            <small>● across all folders</small>
+          </div>
+          <div className="sf-card sf-stat">
+            <span>Folders</span>
+            <div className="sf-n">{totalFoldersCount}</div>
+            <small>● departments &amp; sub-folders</small>
+          </div>
+          <div className="sf-card sf-stat">
+            <span>Storage used</span>
+            <div className="sf-n">{formatFileSize(totalStorageBytes)}</div>
+            {(isDeveloperRole(me?.role) || auth.currentUser?.email === 'krushna.hka2@gmail.com') && (
+              <div style={{ fontSize: '11px', color: '#5B6B73', marginTop: '4px', fontFamily: 'system-ui, -apple-system, sans-serif', fontWeight: 500 }}>
+                1TB Real Cost: ₹2,150/mo ($26)
+              </div>
+            )}
+          </div>
+          <div className="sf-card sf-stat">
+            <span>In this folder</span>
+            <div className="sf-n">{currentItemsCount}</div>
+            <small>● items visible</small>
+          </div>
           <div
+            className="sf-card sf-stat"
+            style={{ cursor: onAskAgent ? 'pointer' : 'default' }}
             onClick={() => {
-              if (!editingAddress) {
-                setAddressDraft(getFolderPathLabel(currentFolderId));
-                setEditingAddress(true);
+              if (onAskAgent) {
+                onAskAgent(
+                  'What files and documents are currently uploaded in the Share Folder? Provide a clear breakdown of each file, its purpose, and key figures.'
+                );
               }
             }}
-            title="Click empty space to type folder path"
-            className={`flex-1 min-w-[220px] h-9 rounded-lg border px-2.5 flex items-center transition-all ${
-              editingAddress
-                ? 'bg-white dark:bg-slate-950 border-blue-600 ring-3 ring-blue-500/15'
-                : 'bg-slate-100 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700 hover:bg-slate-200/60 dark:hover:bg-slate-800'
-            }`}
+            title="Files processed and connected to Krishna 2.0 AI (Click to ask)"
           >
-            {editingAddress ? (
-              <input
-                ref={addressInputRef}
-                type="text"
-                value={addressDraft}
-                onChange={(e) => setAddressDraft(e.target.value)}
-                onBlur={commitAddressNavigation}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    commitAddressNavigation();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setEditingAddress(false);
-                  }
-                }}
-                spellCheck={false}
-                className="w-full h-full text-[13px] text-slate-900 dark:text-slate-100 select-text"
-              />
-            ) : (
-              <div className="flex items-center gap-0.5 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    clearFilters();
-                    navigateToFolder('');
-                  }}
-                  title="Shared Drives Root"
-                  className="w-6 h-6 rounded flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 shrink-0 cursor-pointer"
-                >
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                    <rect
-                      x="2"
-                      y="2.5"
-                      width="12"
-                      height="8.5"
-                      rx="1"
-                      stroke="currentColor"
-                      strokeWidth="1.25"
-                    />
-                    <path
-                      d="M5.5 13.5H10.5M8 11V13.5"
-                      stroke="currentColor"
-                      strokeWidth="1.25"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </button>
-                <span className="text-slate-600 dark:text-slate-400 px-0.5 shrink-0">
-                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
-                    <path
-                      d="M4.5 2.5L8 6L4.5 9.5"
-                      stroke="currentColor"
-                      strokeWidth="1.3"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    clearFilters();
-                    navigateToFolder('');
-                  }}
-                  className={`px-2 py-1 rounded text-[12.5px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    !currentFolderId
-                      ? 'font-semibold text-slate-900 dark:text-white bg-white/80 dark:bg-slate-700 shadow-2xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  Shared Drives
-                </button>
+            <span>✨ AI Connected</span>
+            <div className="sf-n" style={{ color: '#2E5A60' }}>
+              {processedFilesMap.size}
+            </div>
+            <small>● ready for AI query in chat</small>
+          </div>
+        </section>
 
-                {breadcrumbs.map((crumb, idx) => (
-                  <React.Fragment key={crumb.folderId}>
-                    <span className="text-slate-600 dark:text-slate-400 px-0.5 shrink-0">
-                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
-                        <path
-                          d="M4.5 2.5L8 6L4.5 9.5"
-                          stroke="currentColor"
-                          strokeWidth="1.3"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigateToFolder(crumb.folderId);
-                      }}
-                      className={`px-2 py-1 rounded text-[12.5px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        idx === breadcrumbs.length - 1
-                          ? 'font-semibold text-slate-900 dark:text-white bg-white/80 dark:bg-slate-700 shadow-2xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {crumb.name}
-                    </button>
-                  </React.Fragment>
-                ))}
-              </div>
-            )}
+        {storageError && <div className="sf-alert">⚠️ {storageError}</div>}
+
+        {/* Main File Manager Panel */}
+        <section className="sf-card sf-panel">
+          <h2>{currentFolderId ? 'File manager' : 'Assigned Team Folder Paths'}</h2>
+          <div className="sf-sub">
+            {currentFolderId
+              ? 'Drag & drop files or folders here, or use the buttons to upload into this section. Double-click any file to preview it.'
+              : 'Select one of your assigned folder sections below to upload or store files and folders.'}
           </div>
 
-          {/* Search Input Pill */}
-          <div className="w-full sm:w-64 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/90 hover:border-slate-300 dark:hover:border-slate-600 focus-within:bg-white dark:focus-within:bg-slate-950 focus-within:border-blue-600 focus-within:ring-3 focus-within:ring-blue-500/15 px-3 flex items-center gap-2 transition-all">
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              className="text-slate-500 shrink-0"
-            >
-              <circle cx="7" cy="7" r="5" stroke="currentColor" strokeWidth="1.4" />
-              <path
-                d="M11 11L14.5 14.5"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-              />
-            </svg>
+          {/* Toolbar */}
+          <div className="sf-bar">
             <input
               type="text"
+              className="sf-in"
+              placeholder={currentFolderId ? 'Search in this folder…' : 'Search assigned folder paths…'}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={currentFolder ? `Search ${currentFolder.name}` : 'Search Shared Drives'}
-              className="flex-1 min-w-0 text-[12.5px] text-slate-950 dark:text-slate-100 placeholder:text-slate-600 dark:placeholder:text-slate-400 select-text"
             />
-            {searchQuery && (
+            <div className="sf-seg">
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                title="Clear search"
-                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 p-0.5 rounded cursor-pointer"
+                className={sortField === 'name' ? 'on' : ''}
+                onClick={() => {
+                  if (sortField === 'name') setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
+                  else { setSortField('name'); setSortDir('asc'); }
+                }}
               >
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
-                  <path
-                    d="M4 4L12 12M12 4L4 12"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                  />
-                </svg>
+                Name
               </button>
-            )}
-          </div>
-        </header>
-
-        {/* =================================================================
-            2. FLUENT COMMAND & FILTER BAR
-           ================================================================= */}
-        <div className="flex items-center justify-between gap-2 px-4 py-2 bg-white/85 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex-wrap">
-          <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                className={sortField === 'date' ? 'on' : ''}
+                onClick={() => {
+                  if (sortField === 'date') setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
+                  else { setSortField('date'); setSortDir('desc'); }
+                }}
+              >
+                Date
+              </button>
+              <button
+                type="button"
+                className={sortField === 'size' ? 'on' : ''}
+                onClick={() => {
+                  if (sortField === 'size') setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
+                  else { setSortField('size'); setSortDir('desc'); }
+                }}
+              >
+                Size
+              </button>
+            </div>
+            <div className="sf-sp"></div>
+            <div className="sf-seg">
+              <button type="button" className={viewMode === 'grid' ? 'on' : ''} onClick={() => setViewMode('grid')}>Grid</button>
+              <button type="button" className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')}>List</button>
+            </div>
             <button
               type="button"
-              onClick={() => openUploadModal()}
-              className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M8 10.5V2.5M8 2.5L5 5.5M8 2.5L11 5.5M3 13H13"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              Upload Files
-            </button>
-
-            <button
-              type="button"
+              className={`sf-btn ${!currentFolderId ? 'pri' : ''}`}
               onClick={openCreateFolderModal}
-              className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <FolderSvg size={15} />
-              New Folder
+              {currentFolderId ? '＋ New folder' : '＋ Assign folder path'}
             </button>
-
-            {(selectedFile || selectedFolder) && (
+            {Boolean(currentFolderId) && (
               <>
-                <span className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-1" />
-
                 <button
                   type="button"
-                  onClick={() => handleOpenEntity(selectedEntity)}
-                  className="h-8 px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                  className="sf-btn"
+                  onClick={() => directFolderInputRef.current?.click()}
                 >
-                  {selectedFile ? 'View' : 'Open'}
-                </button>
-
-                {selectedFile &&
-                  (selectedFile.allowDownload !== false || canManageFile(selectedFile)) && (
-                    <button
-                      type="button"
-                      disabled={downloadingFileId === selectedFile.fileId}
-                      onClick={() => void handleInAppDownload(selectedFile)}
-                      className="h-8 px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      {downloadingFileId === selectedFile.fileId ? 'Saving...' : 'Download'}
-                    </button>
-                  )}
-
-                {((selectedFile && canManageFile(selectedFile)) ||
-                  (selectedFolder && canManageFolder(selectedFolder))) && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => startInlineRename(selectedEntity)}
-                      title="Rename (F2)"
-                      className="h-8 px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleCutSelected(selectedEntity)}
-                      title="Cut / Move (Ctrl+X)"
-                      className="h-8 px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
-                    >
-                      Move
-                    </button>
-                  </>
-                )}
-
-                {((selectedFile && canManageFile(selectedFile)) ||
-                  (selectedFolder && canDeleteFolder(selectedFolder))) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (selectedFile) requestDeleteFile(selectedFile);
-                      else if (selectedFolder) requestDeleteFolder(selectedFolder);
-                    }}
-                    title="Delete (Del)"
-                    className="h-8 px-2.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/50 text-[12.5px] font-medium text-red-600 dark:text-red-400 whitespace-nowrap cursor-pointer"
-                  >
-                    {selectedFolder ? 'Delete Folder' : 'Delete'}
-                  </button>
-                )}
-              </>
-            )}
-
-            {clipboardCut && (
-              <>
-                <span className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-1" />
-                <button
-                  type="button"
-                  onClick={() => void handlePasteMove()}
-                  className="h-8 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[12px] font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap cursor-pointer"
-                >
-                  Paste here (Ctrl+V)
+                  📁 Upload folder
                 </button>
                 <button
                   type="button"
-                  onClick={() => setClipboardCut(null)}
-                  className="h-8 px-2 rounded-lg text-[12px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  className="sf-btn pri"
+                  onClick={() => directFileInputRef.current?.click()}
                 >
-                  Cancel move
+                  ⬆ Upload files
                 </button>
               </>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          {/* Navigation & Breadcrumbs */}
+          <div className="sf-nav2">
             <button
               type="button"
-              onClick={() => setShowFilterBar((prev) => !prev)}
-              className={`h-8 px-2.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                showFilterBar || hasGlobalFilter
-                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-              }`}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M2 3.5H14L9.5 8.8V12.5L6.5 14V8.8L2 3.5Z"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              Filters{hasGlobalFilter ? ' · Active' : ''}
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                const rect = e.currentTarget.getBoundingClientRect();
-                setFlyout((prev) =>
-                  prev?.kind === 'sort' ? null : { kind: 'sort', x: rect.left, y: rect.bottom + 6 }
-                );
+              className="sf-btn sm"
+              disabled={!currentFolderId}
+              onClick={() => {
+                const p = folderMap.get(currentFolderId);
+                setCurrentFolderId(p ? p.parentId : '');
+                setSelectedKeys(new Set());
               }}
-              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Go to parent folder (Backspace)"
             >
-              <span>Sort</span>
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
-                <path
-                  d="M2.5 4.5L6 8L9.5 4.5"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                />
-              </svg>
+              ← Back
             </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                const rect = e.currentTarget.getBoundingClientRect();
-                setFlyout((prev) =>
-                  prev?.kind === 'view' ? null : { kind: 'view', x: rect.left, y: rect.bottom + 6 }
-                );
-              }}
-              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <span>View</span>
-              <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
-                <path
-                  d="M2.5 4.5L6 8L9.5 4.5"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDetailsOpen((prev) => !prev)}
-              className={`h-8 px-2.5 rounded-lg border text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                detailsOpen
-                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-400 dark:border-blue-600 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-              }`}
-              title="Toggle Details Inspector"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <rect
-                  x="2"
-                  y="2.5"
-                  width="12"
-                  height="11"
-                  rx="1.5"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                />
-                <path d="M10.5 2.5V13.5" stroke="currentColor" strokeWidth="1.3" />
-              </svg>
-              Details
-            </button>
-          </div>
-        </div>
-
-        {/* Collapsible Filter Ribbon */}
-        {(showFilterBar || hasGlobalFilter) && (
-          <div className="px-4 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5 flex-wrap">
-            <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Category:</span>
-              <select
-                aria-label="Category"
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                className="text-[12px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
-              >
-                <option value="All">All</option>
-                {SHARED_FILE_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+            <div className="sf-crumbs">
+              <button type="button" onClick={() => { setCurrentFolderId(''); setSelectedKeys(new Set()); }}>Share Folder</button>
+              {breadcrumbChain.map((bc) => (
+                <React.Fragment key={bc.id}>
+                  <span className="sf-sep">/</span>
+                  <button type="button" onClick={() => { setCurrentFolderId(bc.id); setSelectedKeys(new Set()); }}>{bc.name}</button>
+                </React.Fragment>
+              ))}
             </div>
-
-            <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Branch:</span>
-              <select
-                aria-label="Branch"
-                value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
-                className="text-[12px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
-              >
-                <option value="All">All</option>
-                {branches.map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Location:</span>
-              <select
-                aria-label="Location"
-                value={locationFilter}
-                onChange={(e) => setLocationFilter(e.target.value)}
-                className="text-[12px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
-              >
-                <option value="All">All</option>
-                {locations.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center gap-1.5 px-2.5 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Access:</span>
-              <select
-                aria-label="Access"
-                value={accessFilter}
-                onChange={(e) =>
-                  setAccessFilter(e.target.value as 'all' | 'mine' | 'public' | 'restricted')
-                }
-                className="text-[12px] font-medium text-slate-800 dark:text-slate-200 cursor-pointer"
-              >
-                <option value="all">All accessible</option>
-                <option value="mine">Uploaded by me</option>
-                <option value="public">All team</option>
-                <option value="restricted">Restricted</option>
-              </select>
-            </div>
-
-            {hasGlobalFilter && (
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="h-7 px-2.5 rounded-md text-[12px] font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
-              >
-                Reset filters
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Storage Permissions Alert Banner (only shown if rules fail) */}
-        {storageError && (
-          <div className="mx-4 mt-3 p-3 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 text-xs flex items-start justify-between gap-3">
-            <div className="flex-1">
-              <div className="font-semibold">{storageError}</div>
-              <div className="mt-1 opacity-90">
-                Folder path: <code>{storageFolderUri}</code>
-              </div>
-              <div className="mt-2 flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(FIREBASE_STORAGE_RULES_TEXT).then(
-                      () => onToast('Copied Firebase Storage rules to clipboard'),
-                      () => onToast('Copy rules from storage.rules')
-                    );
-                  }}
-                  className="h-7 px-2.5 rounded border border-red-400 bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 font-semibold cursor-pointer"
-                >
-                  Copy Storage Rules
-                </button>
-                <span className="opacity-85">
-                  Paste in Firebase Console → Storage → Rules → Publish
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setStorageError(null)}
-              aria-label="Dismiss error"
-              className="font-bold text-sm px-1 cursor-pointer"
-            >
-              ×
-            </button>
-          </div>
-        )}
-
-        {/* =================================================================
-            3. MAIN WORKSPACE: CONTENT PANE + RIGHT DETAILS INSPECTOR
-           ================================================================= */}
-        <div className="flex flex-1 min-h-0 relative bg-[#f8fafc] dark:bg-slate-900">
-          <div
-            className="flex-1 overflow-y-auto overflow-x-auto p-5 sm:p-6"
-            onClick={() => setSelectedEntity(null)}
-            onContextMenu={openBlankContextMenuAt}
-          >
-            {isRootOverview ? (
-              <>
-                {/* Windows 11 "Shared drives & workgroups" Grid */}
-                <section className="mb-7">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDrivesSectionCollapsed((prev) => !prev);
-                    }}
-                    className="inline-flex items-center gap-2 text-[14px] font-semibold text-slate-800 dark:text-slate-100 px-2.5 py-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 mb-3.5 transition-colors cursor-pointer"
-                  >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 12 12"
-                      fill="none"
-                      className={`text-slate-500 transition-transform duration-150 ${
-                        drivesSectionCollapsed ? '-rotate-90' : ''
-                      }`}
-                    >
-                      <path
-                        d="M2.5 4.5L6 8L9.5 4.5"
-                        stroke="currentColor"
-                        strokeWidth="1.4"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <span>
-                      Shared drives &amp; workgroups ({displayedFolders.length + 1})
-                    </span>
-                  </button>
-
-                  {!drivesSectionCollapsed && (
-                    <div className="sh-drives-grid pl-0.5">
-                      {/* Primary Firebase Storage Vault Drive Card */}
-                      <div
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedEntity({ kind: 'vault' });
-                        }}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          setDetailsOpen(true);
-                          setSelectedEntity({ kind: 'vault' });
-                        }}
-                        onContextMenu={(e) => openContextMenuAt(e, { kind: 'vault' })}
-                        className={`flex items-center gap-3.5 px-4 py-3.5 rounded-xl border transition-all duration-150 cursor-pointer min-h-[80px] ${
-                          isVaultSelected
-                            ? 'bg-blue-50/90 dark:bg-blue-950/55 border-blue-600 ring-1 ring-blue-600 shadow-xs'
-                            : 'bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/80 shadow-xs hover:border-slate-300 dark:hover:border-slate-600 hover:shadow-md hover:-translate-y-0.5'
-                        }`}
-                      >
-                        <div
-                          className={`w-[50px] h-[46px] rounded-[10px] border flex items-center justify-center shrink-0 ${
-                            isVaultSelected
-                              ? 'bg-white dark:bg-slate-900 border-blue-200 dark:border-blue-800'
-                              : 'bg-slate-50 dark:bg-slate-900/70 border-slate-100 dark:border-slate-700'
-                          }`}
-                        >
-                          <DriveSvg badge="windows" />
-                        </div>
-                        <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-                          <div className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            krushna kejmin project (F:)
-                          </div>
-                          <div className="w-full h-[7px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-linear-to-r from-blue-600 to-blue-500 transition-all duration-300"
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  Math.max(
-                                    allStorageBytes > 0 ? 8 : 2,
-                                    Math.round((allStorageBytes / (5 * 1024 * 1024 * 1024)) * 100)
-                                  )
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                          <div className="text-[12px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
-                            {formatFileSize(allStorageBytes)} used · {sharedFiles.length} files
-                            {isDeveloper
-                              ? ` · Cost: ${formattedStorageCostInr}/mo`
-                              : ' · Unlimited'}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Workgroup Root Folder Drive Cards */}
-                      {displayedFolders.map((folder) => {
-                        const stats = getFolderStats(folder.folderId);
-                        const isSelected =
-                          selectedEntity?.kind === 'folder' &&
-                          selectedEntity.id === folder.folderId;
-                        const isRenaming =
-                          renamingEntity?.kind === 'folder' &&
-                          renamingEntity.id === folder.folderId;
-                        const isCut =
-                          clipboardCut?.kind === 'folder' && clipboardCut.id === folder.folderId;
-                        const sharePct =
-                          allStorageBytes > 0
-                            ? Math.min(
-                                100,
-                                Math.max(
-                                  stats.recursiveBytes > 0 ? 6 : 2,
-                                  Math.round((stats.recursiveBytes / allStorageBytes) * 100)
-                                )
-                              )
-                            : 3;
-
-                        return (
-                          <div
-                            key={folder.folderId}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedEntity({ kind: 'folder', id: folder.folderId });
-                            }}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              if (!isRenaming) navigateToFolder(folder.folderId);
-                            }}
-                            onContextMenu={(e) =>
-                              openContextMenuAt(e, { kind: 'folder', id: folder.folderId })
-                            }
-                            className={`group flex items-center gap-3.5 px-4 py-3.5 rounded-xl border transition-all duration-150 cursor-pointer min-h-[80px] ${
-                              isSelected
-                                ? 'bg-blue-50/90 dark:bg-blue-950/55 border-blue-600 ring-1 ring-blue-600 shadow-xs'
-                                : 'bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/80 shadow-xs hover:border-slate-300 dark:hover:border-slate-600 hover:shadow-md hover:-translate-y-0.5'
-                            } ${isCut ? 'opacity-50' : ''}`}
-                          >
-                            <div
-                              className={`w-[50px] h-[46px] rounded-[10px] border flex items-center justify-center shrink-0 ${
-                                isSelected
-                                  ? 'bg-white dark:bg-slate-900 border-blue-200 dark:border-blue-800'
-                                  : 'bg-slate-50 dark:bg-slate-900/70 border-slate-100 dark:border-slate-700'
-                              }`}
-                            >
-                              <DriveSvg badge="shortcut" />
-                            </div>
-                            <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-                              {isRenaming ? (
-                                <input
-                                  ref={inlineRenameInputRef}
-                                  type="text"
-                                  value={renameDraft}
-                                  onChange={(e) => setRenameDraft(e.target.value)}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onDoubleClick={(e) => e.stopPropagation()}
-                                  onKeyDown={(e) => {
-                                    e.stopPropagation();
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void commitInlineRename();
-                                    } else if (e.key === 'Escape') {
-                                      e.preventDefault();
-                                      setRenamingEntity(null);
-                                    }
-                                  }}
-                                  onBlur={() => void commitInlineRename()}
-                                  className="w-full h-6 px-1.5 rounded border border-blue-500 bg-white dark:bg-slate-900 text-[13px] text-slate-900 dark:text-slate-100 outline-none select-text"
-                                />
-                              ) : (
-                                <div className="flex items-center justify-between gap-2">
-                                  <div
-                                    className="text-[13.5px] font-semibold text-slate-900 dark:text-slate-100 truncate"
-                                    title={folder.name}
-                                  >
-                                    {folder.name}
-                                  </div>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        navigateToFolder(folder.folderId);
-                                      }}
-                                      className={`${
-                                        isSelected
-                                          ? 'opacity-100'
-                                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                                      } px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-semibold transition-opacity shrink-0 cursor-pointer`}
-                                    >
-                                      Open
-                                    </button>
-                                    {canDeleteFolder(folder) && (
-                                      <button
-                                        type="button"
-                                        title="Delete folder"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          requestDeleteFolder(folder);
-                                        }}
-                                        className={`${
-                                          isSelected
-                                            ? 'opacity-100'
-                                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                                        } w-5.5 h-5.5 rounded border border-red-200 dark:border-red-800 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 flex items-center justify-center transition-opacity shrink-0 cursor-pointer`}
-                                      >
-                                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
-                                          <path
-                                            d="M3 4.5H13M6 4.5V3H10V4.5M5 4.5V13H11V4.5"
-                                            stroke="currentColor"
-                                            strokeWidth="1.4"
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                          />
-                                        </svg>
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                              <div className="w-full h-[7px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-linear-to-r from-blue-600 to-blue-500 transition-all duration-300"
-                                  style={{ width: `${sharePct}%` }}
-                                />
-                              </div>
-                              <div className="text-[12px] text-slate-700 dark:text-slate-300 truncate tabular-nums">
-                                {stats.directFiles} file{stats.directFiles === 1 ? '' : 's'}
-                                {stats.directSubs > 0 ? ` · ${stats.directSubs} subfolders` : ''} ·{' '}
-                                {formatFileSize(stats.recursiveBytes)} ·{' '}
-                                {ACCESS_LABELS[folder.accessScope]}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </section>
-
-                {/* Root Files & Recent Uploads Table / Tiles */}
-                <section>
-                  <div className="flex items-center justify-between gap-2 mb-3 px-1">
-                    <h3 className="m-0 text-[13.5px] font-semibold text-slate-800 dark:text-slate-100">
-                      Recent &amp; shared files ({displayedFiles.length})
-                    </h3>
-                    <span className="text-[12px] text-slate-700 dark:text-slate-300">
-                      Double-click to view · Right-click for options
-                    </span>
-                  </div>
-                  {renderItemsExplorer(false)}
-                </section>
-              </>
-            ) : (
-              renderItemsExplorer(true)
-            )}
           </div>
 
-          {/* Right-Hand Windows 11 Details / Preview Inspector */}
-          {detailsOpen && (
-            <aside
-              onClick={(e) => e.stopPropagation()}
-              className="w-[300px] border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 overflow-y-auto flex flex-col gap-4 shrink-0"
-            >
-              {inspectorSubject.kind === 'vault' && (
-                <>
-                  <div className="flex flex-col items-center text-center p-4 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 rounded-xl gap-2.5">
-                    <DriveSvg badge="windows" width={54} height={48} />
-                    <div className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 break-words">
-                      krushna kejmin project
-                    </div>
-                    <div className="text-[12px] text-slate-700 dark:text-slate-300">
-                      Firebase Cloud Storage Vault
-                    </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openUploadModal()}
-                      className="flex-1 h-8.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-medium cursor-pointer"
-                    >
-                      Upload Files
-                    </button>
-                    {isDeveloper && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(FIREBASE_STORAGE_RULES_TEXT).then(
-                            () => onToast('Copied Storage rules to clipboard'),
-                            () => onToast('Could not copy rules')
-                          );
-                        }}
-                        className="flex-1 h-8.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[12.5px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
-                      >
-                        Copy Rules
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2.5 border-t border-slate-200 dark:border-slate-800 pt-3.5 text-[12.5px]">
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Storage Used</div>
-                      <div className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                        {formatFileSize(allStorageBytes)} ({sharedFiles.length} files)
-                      </div>
-                    </div>
-                    {isDeveloper && (
-                      <div>
-                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Estimated Monthly Cost</div>
-                        <div className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                          {formattedStorageCostInr}/mo
-                        </div>
-                      </div>
-                    )}
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Upload Quota</div>
-                      <div className="text-slate-800 dark:text-slate-200">
-                        Unlimited file size · Resumable
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Bucket URI</div>
-                      <div className="text-[11.5px] font-mono text-slate-600 dark:text-slate-300 break-all">
-                        {storageFolderUri}
-                      </div>
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {inspectorSubject.kind === 'folder' && (
-                <>
-                  <div className="flex flex-col items-center text-center p-4 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 rounded-xl gap-2.5">
-                    <FolderSvg size={48} />
-                    <div className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 break-words">
-                      {inspectorSubject.folder.name}
-                    </div>
-                    <div className="text-[12px] text-slate-700 dark:text-slate-300">
-                      Shared Workgroup Folder
-                    </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => navigateToFolder(inspectorSubject.folder.folderId)}
-                      className="flex-1 h-8.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-medium cursor-pointer"
-                    >
-                      Open
-                    </button>
-                    {canManageFolder(inspectorSubject.folder) && (
-                      <button
-                        type="button"
-                        onClick={() => openEditFolderModal(inspectorSubject.folder)}
-                        className="flex-1 h-8.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[12.5px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                    )}
-                    {canDeleteFolder(inspectorSubject.folder) && (
-                      <button
-                        type="button"
-                        onClick={() => requestDeleteFolder(inspectorSubject.folder)}
-                        className="h-8.5 px-3 rounded-lg border border-red-300 dark:border-red-800 bg-white dark:bg-slate-800 text-[12.5px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                      >
-                        Delete
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2.5 border-t border-slate-200 dark:border-slate-800 pt-3.5 text-[12.5px]">
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Contents</div>
-                      <div className="text-slate-900 dark:text-slate-100 tabular-nums">
-                        {getFolderStats(inspectorSubject.folder.folderId).directFiles} files ·{' '}
-                        {getFolderStats(inspectorSubject.folder.folderId).directSubs} subfolders
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Total Size</div>
-                      <div className="text-slate-900 dark:text-slate-100 tabular-nums">
-                        {formatFileSize(
-                          getFolderStats(inspectorSubject.folder.folderId).recursiveBytes
-                        )}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Created by</div>
-                      <div className="text-slate-900 dark:text-slate-100">
-                        {inspectorSubject.folder.createdBy}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Date modified</div>
-                      <div className="text-slate-900 dark:text-slate-100 tabular-nums">
-                        {formatDateTimeExplorer(
-                          inspectorSubject.folder.updatedAt || inspectorSubject.folder.createdAt
-                        )}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Access Scope</div>
-                      <div className="text-slate-900 dark:text-slate-100">
-                        {ACCESS_LABELS[inspectorSubject.folder.accessScope]} ·{' '}
-                        {inspectorSubject.folder.branch} · {inspectorSubject.folder.location}
-                      </div>
-                    </div>
-                    {inspectorSubject.folder.description && (
-                      <div>
-                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Description</div>
-                        <div className="text-slate-800 dark:text-slate-200">
-                          {inspectorSubject.folder.description}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-
-              {inspectorSubject.kind === 'file' && (
-                <>
-                  <div className="flex flex-col items-center text-center p-4 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 rounded-xl gap-2.5">
-                    <FileTypeSvg
-                      mimeType={inspectorSubject.file.mimeType}
-                      fileName={inspectorSubject.file.name}
-                      size={48}
-                    />
-                    <div className="text-[14px] font-semibold text-slate-900 dark:text-slate-100 break-words">
-                      {inspectorSubject.file.name}
-                    </div>
-                    <div className="text-[12px] text-slate-700 dark:text-slate-300">
-                      {describeFileType(
-                        inspectorSubject.file.mimeType,
-                        inspectorSubject.file.name
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void loadFileIntoViewer(inspectorSubject.file)}
-                      className="flex-1 h-8.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[12.5px] font-medium cursor-pointer"
-                    >
-                      View
-                    </button>
-                    {(inspectorSubject.file.allowDownload !== false ||
-                      canManageFile(inspectorSubject.file)) && (
-                      <button
-                        type="button"
-                        disabled={downloadingFileId === inspectorSubject.file.fileId}
-                        onClick={() => void handleInAppDownload(inspectorSubject.file)}
-                        className="flex-1 h-8.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[12.5px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-50"
-                      >
-                        {downloadingFileId === inspectorSubject.file.fileId
-                          ? 'Saving...'
-                          : 'Download'}
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-col gap-2.5 border-t border-slate-200 dark:border-slate-800 pt-3.5 text-[12.5px]">
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Size</div>
-                      <div className="text-slate-900 dark:text-slate-100 tabular-nums">
-                        {formatFileSize(inspectorSubject.file.sizeBytes)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Category</div>
-                      <div className="text-slate-900 dark:text-slate-100">
-                        {inspectorSubject.file.category}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Uploaded by</div>
-                      <div className="text-slate-900 dark:text-slate-100">
-                        {inspectorSubject.file.uploadedBy}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Date modified</div>
-                      <div className="text-slate-900 dark:text-slate-100 tabular-nums">
-                        {formatDateTimeExplorer(
-                          inspectorSubject.file.updatedAt || inspectorSubject.file.createdAt
-                        )}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Access Scope</div>
-                      <div className="text-slate-900 dark:text-slate-100">
-                        {ACCESS_LABELS[inspectorSubject.file.accessScope]} ·{' '}
-                        {inspectorSubject.file.branch} · {inspectorSubject.file.location}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Folder Path</div>
-                      <div className="text-slate-800 dark:text-slate-200 break-words">
-                        {getFolderPathLabel(inspectorSubject.file.folderId)}
-                      </div>
-                    </div>
-                    {inspectorSubject.file.description && (
-                      <div>
-                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Notes</div>
-                        <div className="text-slate-800 dark:text-slate-200">
-                          {inspectorSubject.file.description}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </aside>
+          {/* Selection Action Bar */}
+          {selectedCount > 0 && (
+            <div className="sf-sel">
+              <span>{selectedCount} selected</span>
+              <div className="sf-sp"></div>
+              <button type="button" className="sf-btn sm" onClick={handleSelectAll}>Select all</button>
+              <button type="button" className="sf-btn sm dng" onClick={openBulkDeleteModal}>Delete selected</button>
+              <button type="button" className="sf-btn sm" onClick={handleClearSelection}>Clear</button>
+            </div>
           )}
-        </div>
 
-        {/* =================================================================
-            4. BOTTOM WINDOWS 11 STATUS BAR
-           ================================================================= */}
-        <footer className="h-8 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 px-4 flex items-center justify-between text-[12px] text-slate-700 dark:text-slate-300 shrink-0 tabular-nums">
-          <div className="flex items-center gap-3 overflow-hidden">
-            <span className="whitespace-nowrap">
-              {visibleItemsCount} {visibleItemsCount === 1 ? 'item' : 'items'}
-            </span>
-            {selectedEntity && (
-              <>
-                <span className="w-px h-3 bg-slate-300 dark:bg-slate-700 shrink-0" />
-                <span className="truncate text-slate-700 dark:text-slate-200 font-medium">
-                  {selectedFile
-                    ? `1 item selected · ${formatFileSize(selectedFile.sizeBytes)}`
-                    : selectedFolder
-                    ? `1 folder selected`
-                    : `Firebase Storage · ${formatFileSize(allStorageBytes)} used`}
-                </span>
-              </>
-            )}
-            <span className="hidden md:inline-block w-px h-3 bg-slate-300 dark:bg-slate-700 shrink-0" />
-            <span className="hidden md:inline whitespace-nowrap">
-              Storage Used: {formatFileSize(allStorageBytes)}
-              {isDeveloper ? ` · Cost: ${formattedStorageCostInr}/mo` : ''}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              title="Details view"
-              onClick={() => setViewMode('details')}
-              className={`w-6 h-5.5 rounded flex items-center justify-center border transition-colors cursor-pointer ${
-                viewMode === 'details'
-                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-400'
-                  : 'border-transparent text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M2 4H14M2 8H14M2 12H14"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              title="Tiles / Grid view"
-              onClick={() => setViewMode('tiles')}
-              className={`w-6 h-5.5 rounded flex items-center justify-center border transition-colors cursor-pointer ${
-                viewMode === 'tiles'
-                  ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-400'
-                  : 'border-transparent text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                <rect x="2.5" y="2.5" width="4.5" height="4.5" stroke="currentColor" strokeWidth="1.3" />
-                <rect x="9" y="2.5" width="4.5" height="4.5" stroke="currentColor" strokeWidth="1.3" />
-                <rect x="2.5" y="9" width="4.5" height="4.5" stroke="currentColor" strokeWidth="1.3" />
-                <rect x="9" y="9" width="4.5" height="4.5" stroke="currentColor" strokeWidth="1.3" />
-              </svg>
-            </button>
-          </div>
-        </footer>
-      </div>
-
-      {/* ===================================================================
-          FLYOUT MENUS (SORT, VIEW, ITEM CONTEXT MENU, BLANK CONTEXT MENU)
-         =================================================================== */}
-      {flyout &&
-        createPortal(
+          {/* Drag & Drop Canvas Dropzone */}
           <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              left: Math.min(flyout.x, window.innerWidth - 220),
-              top: Math.min(flyout.y, window.innerHeight - 280),
+            className={`sf-drop ${dropzoneOver && Boolean(currentFolderId) ? 'over' : ''}`}
+            onDragEnter={(e) => {
+              e.preventDefault();
+              dropDepthRef.current++;
+              if (e.dataTransfer && currentFolderId) setDropzoneOver(true);
             }}
-            className="fixed z-1000 min-w-[205px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl p-1.5 flex flex-col gap-0.5 text-[13px]"
+            onDragOver={(e) => {
+              e.preventDefault();
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              dropDepthRef.current--;
+              if (dropDepthRef.current <= 0) {
+                dropDepthRef.current = 0;
+                setDropzoneOver(false);
+              }
+            }}
+            onDrop={(e) => void handleDropOnCanvas(e)}
           >
-            {flyout.kind === 'sort' && (
-              <>
-                {(
-                  [
-                    ['name', 'Name'],
-                    ['modified', 'Date modified'],
-                    ['type', 'Type'],
-                    ['sizeBytes', 'Size'],
-                  ] as const
-                ).map(([colKey, label]) => (
-                  <button
-                    key={colKey}
-                    type="button"
-                    onClick={() => {
-                      setSortCol(colKey);
-                      setFlyout(null);
-                    }}
-                    className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <span>{label}</span>
-                    <span className="text-blue-600 dark:text-blue-400 font-bold">
-                      {sortCol === colKey ? '✓' : ''}
-                    </span>
-                  </button>
-                ))}
-                <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
-                {(
-                  [
-                    ['asc', 'Ascending'],
-                    ['desc', 'Descending'],
-                  ] as const
-                ).map(([dirKey, label]) => (
-                  <button
-                    key={dirKey}
-                    type="button"
-                    onClick={() => {
-                      setSortDir(dirKey);
-                      setFlyout(null);
-                    }}
-                    className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <span>{label}</span>
-                    <span className="text-blue-600 dark:text-blue-400 font-bold">
-                      {sortDir === dirKey ? '✓' : ''}
-                    </span>
-                  </button>
-                ))}
-              </>
-            )}
+            {displayedItems.length === 0 ? (
+              <div className="sf-empty">
+                <div style={{ fontSize: '38px' }}>📂</div>
+                <b>{searchQuery ? 'No matches found' : currentFolderId ? 'This folder is empty' : 'No assigned folder paths yet'}</b>
+                {searchQuery
+                  ? 'Try a different search.'
+                  : currentFolderId
+                  ? 'Drop files or folders here, or use “Upload folder” / “Upload files”.'
+                  : 'Click “＋ Assign folder path” to create and assign a folder section to your team.'}
+              </div>
+            ) : viewMode === 'grid' ? (
+              <div className="sf-grid">
+                {displayedItems.map((item) => {
+                  if (item.type === 'folder') {
+                    const f = item.data;
+                    const key = makeKey('folder', f.folderId);
+                    const isSel = selectedKeys.has(key);
+                    const kidsCount = getFolderItemCount(f.folderId);
+                    const subFoldersCount = visibleFolders.filter((sf) => sf.parentId === f.folderId).length;
+                    const sizeB = getFolderSizeBytes(f.folderId);
+                    const isDropOver = dragTargetFolderId === f.folderId;
 
-            {flyout.kind === 'view' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewMode('details');
-                    setFlyout(null);
-                  }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span>Details</span>
-                  <span className="text-blue-600 dark:text-blue-400 font-bold">
-                    {viewMode === 'details' ? '✓' : ''}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewMode('tiles');
-                    setFlyout(null);
-                  }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span>Tiles / Grid</span>
-                  <span className="text-blue-600 dark:text-blue-400 font-bold">
-                    {viewMode === 'tiles' ? '✓' : ''}
-                  </span>
-                </button>
-              </>
-            )}
-
-            {flyout.kind === 'item' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleOpenEntity(flyout.entity);
-                    setFlyout(null);
-                  }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left font-semibold text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span>{flyout.entity.kind === 'file' ? 'View' : 'Open'}</span>
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300">Enter</span>
-                </button>
-
-                {flyout.entity.kind === 'file' &&
-                  (() => {
-                    const target = fileMap.get(flyout.entity.id);
-                    if (!target) return null;
-                    const canDl = target.allowDownload !== false || canManageFile(target);
-                    const manageable = canManageFile(target);
                     return (
-                      <>
-                        {canDl && (
+                      <div
+                        key={key}
+                        className={`sf-it sf-fc ${kidsCount === 0 ? 'emp' : ''} ${isSel ? 's' : ''} ${isDropOver ? 'drop-over' : ''}`}
+                        onClick={(e) => handleCardClick('folder', f.folderId, e)}
+                        onDoubleClick={() => {
+                          setCurrentFolderId(f.folderId);
+                          setSelectedKeys(new Set());
+                          setSearchQuery('');
+                        }}
+                        onDragEnter={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDragTargetFolderId(f.folderId);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        onDragLeave={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (dragTargetFolderId === f.folderId) setDragTargetFolderId(null);
+                        }}
+                        onDrop={(e) => void handleDropOnCanvas(e, f.folderId)}
+                      >
+                        <input
+                          type="checkbox"
+                          className="sf-ck"
+                          checked={isSel}
+                          onClick={(e) => handleCheckboxToggle('folder', f.folderId, e)}
+                          onChange={() => {}}
+                        />
+                        <div className="sf-fart" dangerouslySetInnerHTML={{ __html: FOLDER_SVG_TEMPLATE(kidsCount > 0) }} />
+                        <div className="sf-nm" title={f.name}>{f.name}</div>
+                        <div className="sf-meta">
+                          {kidsCount > 0
+                            ? `${formatFileSize(sizeB)}${subFoldersCount ? ` · ${subFoldersCount} sub-folder${subFoldersCount > 1 ? 's' : ''}` : ''}`
+                            : 'Empty folder'}{' '}
+                          · {getFolderAssignmentLabel(f)}
+                        </div>
+                        <div className="sf-fbar">
+                          <span>{fdate(f.createdAt)}</span>
+                          <span className="sf-cnt">{kidsCount} item{kidsCount === 1 ? '' : 's'}</span>
+                        </div>
+                        <div className="sf-acts">
+                          {canManageFolder(f) && (
+                            <button
+                              type="button"
+                              className="sf-ib"
+                              title="Edit folder name & team assignment"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditFolderModal(f);
+                              }}
+                            >
+                              ✎
+                            </button>
+                          )}
+                          {canManageFolder(f) && (
+                            <button
+                              type="button"
+                              className="sf-ib r"
+                              title="Delete"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDeleteModalForSingle({ kind: 'folder', folder: f });
+                              }}
+                            >
+                              🗑
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  } else {
+                    const fl = item.data;
+                    const key = makeKey('file', fl.fileId);
+                    const isSel = selectedKeys.has(key);
+                    const [color, badgeLabel] = getFileIconColorAndLabel(fl.name);
+
+                    return (
+                      <div
+                        key={key}
+                        className={`sf-it ${isSel ? 's' : ''}`}
+                        onClick={(e) => handleCardClick('file', fl.fileId, e)}
+                        onDoubleClick={() => void loadFileIntoViewer(fl)}
+                      >
+                        <input
+                          type="checkbox"
+                          className="sf-ck"
+                          checked={isSel}
+                          onClick={(e) => handleCheckboxToggle('file', fl.fileId, e)}
+                          onChange={() => {}}
+                        />
+                        <div className="sf-ic" style={{ backgroundColor: color }}>{badgeLabel}</div>
+                        <div className="sf-nm" title={fl.name}>{fl.name}</div>
+                        <div className="sf-meta">{formatFileSize(fl.sizeBytes)} · {fdate(fl.createdAt)}</div>
+                        <div className="sf-acts">
                           <button
                             type="button"
-                            onClick={() => {
-                              setFlyout(null);
-                              void handleInAppDownload(target);
+                            className="sf-ib"
+                            title="Preview"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void loadFileIntoViewer(fl);
                             }}
-                            className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           >
-                            <span>Download</span>
+                            👁
                           </button>
-                        )}
-                        {manageable && (
-                          <>
-                            <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
+                          <button
+                            type="button"
+                            className="sf-ib"
+                            title="Download"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDownloadFile(fl);
+                            }}
+                          >
+                            ⬇
+                          </button>
+                          {onAskAgent && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                startInlineRename(flyout.entity);
+                              className="sf-ib"
+                              style={{ color: '#2E5A60', fontWeight: 'bold' }}
+                              title={`Ask Krishna 2.0 about ${fl.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onAskAgent(
+                                  `Tell me about the uploaded file "${fl.name}" from Share Folder. Summarize its contents and key figures.`
+                                );
                               }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              <span>Rename</span>
-                              <span className="text-[11px] text-slate-600 dark:text-slate-300">F2</span>
+                              ✨
                             </button>
+                          )}
+                          {canManageFile(fl) && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                openEditFileModal(target);
+                              className="sf-ib"
+                              title="Rename"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openRenameModal({ kind: 'file', file: fl });
                               }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              <span>Edit / Modify / Replace</span>
+                              ✎
                             </button>
+                          )}
+                          {canManageFile(fl) && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                handleCutSelected(flyout.entity);
+                              className="sf-ib r"
+                              title="Delete"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDeleteModalForSingle({ kind: 'file', file: fl });
                               }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              <span>Cut / Move</span>
-                              <span className="text-[11px] text-slate-600 dark:text-slate-300">Ctrl+X</span>
+                              🗑
                             </button>
-                            <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                requestDeleteFile(target);
-                              }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
-                            >
-                              <span>Delete</span>
-                              <span className="text-[11px] opacity-70">Del</span>
-                            </button>
-                          </>
-                        )}
-                      </>
+                          )}
+                        </div>
+                      </div>
                     );
-                  })()}
+                  }
+                })}
+              </div>
+            ) : (
+              <div className="sf-list">
+                {displayedItems.map((item) => {
+                  if (item.type === 'folder') {
+                    const f = item.data;
+                    const key = makeKey('folder', f.folderId);
+                    const isSel = selectedKeys.has(key);
+                    const kidsCount = getFolderItemCount(f.folderId);
 
-                {flyout.entity.kind === 'folder' &&
-                  (() => {
-                    const target = folderMap.get(flyout.entity.id);
-                    if (!target) return null;
-                    const manageable = canManageFolder(target);
-                    const deletable = canDeleteFolder(target);
-                    if (!manageable && !deletable) return null;
                     return (
-                      <>
-                        {manageable && (
-                          <>
-                            <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
+                      <div
+                        key={key}
+                        className={`sf-it ${isSel ? 's' : ''}`}
+                        onClick={(e) => handleCardClick('folder', f.folderId, e)}
+                        onDoubleClick={() => {
+                          setCurrentFolderId(f.folderId);
+                          setSelectedKeys(new Set());
+                          setSearchQuery('');
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          className="sf-ck"
+                          checked={isSel}
+                          onClick={(e) => handleCheckboxToggle('folder', f.folderId, e)}
+                          onChange={() => {}}
+                        />
+                        <div className="sf-fi" dangerouslySetInnerHTML={{ __html: FOLDER_SVG_TEMPLATE(kidsCount > 0) }} />
+                        <div className="sf-main">
+                          <div className="sf-nm">
+                            {f.name}
+                            <span className="sf-tag">FOLDER</span>
+                            <span className="sf-tag">{getFolderAssignmentLabel(f)}</span>
+                          </div>
+                        </div>
+                        <div className="sf-col">{kidsCount} items</div>
+                        <div className="sf-col d">{fdate(f.createdAt)}</div>
+                        <div className="sf-acts">
+                          {canManageFolder(f) && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                startInlineRename(flyout.entity);
+                              className="sf-ib"
+                              title="Edit folder name & team assignment"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditFolderModal(f);
                               }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              <span>Rename</span>
-                              <span className="text-[11px] text-slate-600 dark:text-slate-300">F2</span>
+                              ✎
                             </button>
+                          )}
+                          {canManageFolder(f) && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                openEditFolderModal(target);
+                              className="sf-ib r"
+                              title="Delete"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDeleteModalForSingle({ kind: 'folder', folder: f });
                               }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              <span>Edit Folder &amp; Access</span>
+                              🗑
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                handleCutSelected(flyout.entity);
-                              }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              <span>Cut / Move</span>
-                              <span className="text-[11px] text-slate-600 dark:text-slate-300">Ctrl+X</span>
-                            </button>
-                          </>
-                        )}
-                        {deletable && (
-                          <>
-                            <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setFlyout(null);
-                                requestDeleteFolder(target);
-                              }}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
-                            >
-                              <span>Delete Folder</span>
-                              <span className="text-[11px] opacity-70">Del</span>
-                            </button>
-                          </>
-                        )}
-                      </>
+                          )}
+                        </div>
+                      </div>
                     );
-                  })()}
+                  } else {
+                    const fl = item.data;
+                    const key = makeKey('file', fl.fileId);
+                    const isSel = selectedKeys.has(key);
+                    const [color, badgeLabel] = getFileIconColorAndLabel(fl.name);
 
-                <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedEntity(flyout.entity);
-                    setDetailsOpen(true);
-                    setFlyout(null);
-                  }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span>Properties / Details</span>
-                </button>
-              </>
+                    return (
+                      <div
+                        key={key}
+                        className={`sf-it ${isSel ? 's' : ''}`}
+                        onClick={(e) => handleCardClick('file', fl.fileId, e)}
+                        onDoubleClick={() => void loadFileIntoViewer(fl)}
+                      >
+                        <input
+                          type="checkbox"
+                          className="sf-ck"
+                          checked={isSel}
+                          onClick={(e) => handleCheckboxToggle('file', fl.fileId, e)}
+                          onChange={() => {}}
+                        />
+                        <div className="sf-ic" style={{ backgroundColor: color }}>{badgeLabel}</div>
+                        <div className="sf-main">
+                          <div className="sf-nm">{fl.name}</div>
+                        </div>
+                        <div className="sf-col">{formatFileSize(fl.sizeBytes)}</div>
+                        <div className="sf-col d">{fdate(fl.createdAt)}</div>
+                        <div className="sf-acts">
+                          <button type="button" className="sf-ib" title="Preview" onClick={(e) => { e.stopPropagation(); void loadFileIntoViewer(fl); }}>👁</button>
+                          <button type="button" className="sf-ib" title="Download" onClick={(e) => { e.stopPropagation(); void handleDownloadFile(fl); }}>⬇</button>
+                          {onAskAgent && (
+                            <button
+                              type="button"
+                              className="sf-ib"
+                              style={{ color: '#2E5A60', fontWeight: 'bold' }}
+                              title={`Ask Krishna 2.0 about ${fl.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onAskAgent(
+                                  `Tell me about the uploaded file "${fl.name}" from Share Folder. Summarize its contents and key figures.`
+                                );
+                              }}
+                            >
+                              ✨
+                            </button>
+                          )}
+                          {canManageFile(fl) && (
+                            <button type="button" className="sf-ib" title="Rename" onClick={(e) => { e.stopPropagation(); openRenameModal({ kind: 'file', file: fl }); }}>✎</button>
+                          )}
+                          {canManageFile(fl) && (
+                            <button type="button" className="sf-ib r" title="Delete" onClick={(e) => { e.stopPropagation(); openDeleteModalForSingle({ kind: 'file', file: fl }); }}>🗑</button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+                })}
+              </div>
             )}
+          </div>
 
-            {flyout.kind === 'blank' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFlyout(null);
-                    openCreateFolderModal();
+          {/* Footer */}
+          <div className="sf-foot">
+            <span>{totalFoldersCount} folders · {totalFilesCount} files</span>
+            <span>Synced · {new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
+          </div>
+        </section>
+      </div>
+
+      {/* Hidden File & Folder Inputs */}
+      <input
+        type="file"
+        ref={directFileInputRef}
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files) {
+            void runDirectBatchUpload(extractFromFileList(e.target.files));
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        type="file"
+        ref={directFolderInputRef}
+        multiple
+        style={{ display: 'none' }}
+        {...({ webkitdirectory: '', directory: '' } as any)}
+        onChange={(e) => {
+          if (e.target.files) {
+            void runDirectBatchUpload(extractFromFileList(e.target.files));
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Floating Upload Progress Dock */}
+      {uploading && uploadProgress && (
+        <div className="sf-upload-dock">
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600, fontSize: '13px' }}>
+            <span>Uploading... ({uploadProgress.percent}%)</span>
+            <span style={{ color: 'var(--sf-mut)', fontSize: '11.5px' }}>{formatFileSize(uploadProgress.bytesTransferred)} / {formatFileSize(uploadProgress.totalBytes)}</span>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--sf-mut)', marginTop: '4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {uploadProgress.fileName}
+          </div>
+          <div className="sf-prog-track">
+            <div className="sf-prog-bar" style={{ width: `${uploadProgress.percent}%` }}></div>
+          </div>
+        </div>
+      )}
+
+      {/* Portaled Modals */}
+      {/* 1. Folder Create / Edit Modal */}
+      {folderModal &&
+        createPortal(
+          <div className="sf-ov show" onClick={() => setFolderModal(null)}>
+            <div className="sf-md" onClick={(e) => e.stopPropagation()}>
+              <h3>{folderModal.mode === 'create' ? 'Create new folder' : 'Edit folder settings'}</h3>
+              <p>Organise departments and files securely in KEJMIN OPS.</p>
+
+              <div className="sf-field">
+                <label className="sf-label">Folder Name</label>
+                <input
+                  type="text"
+                  className="sf-in sf-w"
+                  autoFocus
+                  value={folderNameDraft}
+                  onChange={(e) => setFolderNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleSaveFolder();
                   }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <FolderSvg size={15} />
-                    New Folder
-                  </span>
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300">Ctrl+Shift+N</span>
+                />
+              </div>
+
+              <button className="sf-adv-toggle" onClick={() => setFolderAdvOpen(!folderAdvOpen)}>
+                {folderAdvOpen ? '▾ Hide access & department scope' : '▸ Advanced access & department scope'}
+              </button>
+
+              {folderAdvOpen && (
+                <div className="sf-adv-box">
+                  <div className="sf-two">
+                    <div>
+                      <label className="sf-label">Branch</label>
+                      <select className="sf-in sf-w" value={folderBranch} onChange={(e) => setFolderBranch(e.target.value)}>
+                        <option value="All">All Branches</option>
+                        {branches.map((b) => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="sf-label">Location</label>
+                      <select className="sf-in sf-w" value={folderLocation} onChange={(e) => setFolderLocation(e.target.value)}>
+                        <option value="All">All Locations</option>
+                        {locations.map((l) => (
+                          <option key={l} value={l}>{l}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="sf-field">
+                    <label className="sf-label">Access Permission Scope</label>
+                    <select className="sf-in sf-w" value={folderAccessScope} onChange={(e) => setFolderAccessScope(e.target.value as ShareAccessScope)}>
+                      <option value="all">Everyone in organisation</option>
+                      <option value="branch">Branch personnel only</option>
+                      <option value="location">Location personnel only</option>
+                      <option value="selected">Selected specific staff</option>
+                    </select>
+                  </div>
+
+                  {folderAccessScope === 'selected' && (
+                    <div className="sf-field">
+                      <label className="sf-label">Allowed Personnel</label>
+                      <div className="sf-staff-list">
+                        {directory.map((emp) => (
+                          <label key={emp.empId} className="sf-staff-row">
+                            <input
+                              type="checkbox"
+                              checked={folderAllowedEmpIds.includes(emp.empId)}
+                              onChange={(e) => {
+                                if (e.target.checked) setFolderAllowedEmpIds([...folderAllowedEmpIds, emp.empId]);
+                                else setFolderAllowedEmpIds(folderAllowedEmpIds.filter((id) => id !== emp.empId));
+                              }}
+                            />
+                            <span>{emp.name} ({emp.role} · {emp.branch})</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {folderErr && <div className="sf-err">{folderErr}</div>}
+
+              <div className="sf-mf">
+                <button className="sf-btn" onClick={() => setFolderModal(null)}>Cancel</button>
+                <button className="sf-btn pri" onClick={() => void handleSaveFolder()}>
+                  {folderModal.mode === 'create' ? 'Create Folder' : 'Save Changes'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFlyout(null);
-                    openUploadModal();
-                  }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span>Upload Files...</span>
-                </button>
-                {clipboardCut && (
-                  <>
-                    <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFlyout(null);
-                        void handlePasteMove();
-                      }}
-                      className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer"
-                    >
-                      <span>Paste / Move Here</span>
-                      <span className="text-[11px] opacity-75">Ctrl+V</span>
-                    </button>
-                  </>
-                )}
-                <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFlyout(null);
-                    setDetailsOpen((prev) => !prev);
-                  }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span>{detailsOpen ? 'Hide Details Pane' : 'Show Details Pane'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFlyout(null);
-                    onToast('Synced with Firebase Storage');
-                  }}
-                  className="flex items-center justify-between px-3 py-1.5 rounded-lg text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <span>Refresh</span>
-                </button>
-              </>
-            )}
+              </div>
+            </div>
           </div>,
           document.body
         )}
 
-      {/* ===================================================================
-          PORTALED MODALS (VIEWER, UPLOAD, CREATE/EDIT FOLDER, EDIT FILE, DELETE)
-         =================================================================== */}
-      {createPortal(
-        <>
-          {/* IN-APP FILE VIEWER & INLINE EDITOR MODAL */}
-          {viewerFile && (
-            <div
-              className="ov"
-              onClick={(e) => {
-                if (e.target === e.currentTarget && !viewerSavingText) {
-                  closeFileViewer();
-                }
-              }}
-            >
-              <div className="md sh-viewer-md">
-                <div className="sh-viewer-hd">
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <h3 className="sh-viewer-title">{viewerFile.name}</h3>
-                    <div className="sh-viewer-path">
-                      {getFolderPathLabel(viewerFile.folderId)} · {formatFileSize(viewerFile.sizeBytes)}{' '}
-                      · {viewerFile.category} · Uploaded by {viewerFile.uploadedBy}
-                    </div>
+      {/* 2. Rename File / Folder Modal */}
+      {renameModalItem &&
+        createPortal(
+          <div className="sf-ov show" onClick={() => setRenameModalItem(null)}>
+            <div className="sf-md" onClick={(e) => e.stopPropagation()}>
+              <h3>Rename {renameModalItem.kind === 'folder' ? 'Folder' : 'File'}</h3>
+              <p>Enter a new name for this item.</p>
+              <div className="sf-field">
+                <input
+                  type="text"
+                  className="sf-in sf-w"
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleSaveRename();
+                  }}
+                />
+              </div>
+              <div className="sf-mf">
+                <button className="sf-btn" onClick={() => setRenameModalItem(null)}>Cancel</button>
+                <button className="sf-btn pri" onClick={() => void handleSaveRename()}>Rename</button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* 3. Delete Confirmation Modal */}
+      {deleteTarget &&
+        createPortal(
+          <div className="sf-ov show" onClick={() => !deleteBusy && setDeleteTarget(null)}>
+            <div className="sf-md" onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ color: 'var(--sf-red)' }}>
+                {deleteTarget.kind === 'single'
+                  ? `Delete ${deleteTarget.item.kind === 'folder' ? 'folder' : 'file'}?`
+                  : `Delete ${deleteTarget.kind === 'bulk' && deleteTarget.folders.length + deleteTarget.files.length} items?`}
+              </h3>
+              <p>
+                {deleteTarget.kind === 'single'
+                  ? `Are you sure you want to permanently delete "${deleteTarget.item.kind === 'folder' ? deleteTarget.item.folder.name : deleteTarget.item.file.name}"? All nested files and subfolders will be permanently removed.`
+                  : `Are you sure you want to delete all selected items and any nested sub-contents? This cannot be undone.`}
+              </p>
+
+              {deleteBusy && deleteProgress && (
+                <div style={{ margin: '12px 0' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--sf-mut)' }}>
+                    Deleting: {deleteProgress.label} ({deleteProgress.done}/{deleteProgress.total})
                   </div>
-
-                  <div className="sh-viewer-acts">
-                    {(viewerFile.allowDownload !== false || canManageFile(viewerFile)) && (
-                      <button
-                        type="button"
-                        className="sh-act-btn"
-                        disabled={downloadingFileId === viewerFile.fileId}
-                        onClick={() => void handleInAppDownload(viewerFile)}
-                      >
-                        {downloadingFileId === viewerFile.fileId ? 'Downloading...' : 'Download'}
-                      </button>
-                    )}
-
-                    {viewerKind === 'text' &&
-                      canManageFile(viewerFile) &&
-                      !viewerLoading &&
-                      !viewerError &&
-                      (!viewerEditingText ? (
-                        <button
-                          type="button"
-                          className="sh-act-btn primary"
-                          onClick={() => {
-                            setViewerDraftText(viewerText);
-                            setViewerEditingText(true);
-                          }}
-                        >
-                          Edit Content
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="sh-act-btn"
-                            disabled={viewerSavingText}
-                            onClick={() => {
-                              setViewerEditingText(false);
-                              setViewerConfirmSaveText(false);
-                              setViewerDraftText(viewerText);
-                            }}
-                          >
-                            Cancel Edit
-                          </button>
-                          <button
-                            type="button"
-                            className="sh-act-btn primary"
-                            disabled={viewerSavingText}
-                            onClick={() => setViewerConfirmSaveText(true)}
-                          >
-                            Save Changes
-                          </button>
-                        </>
-                      ))}
-
-                    {canManageFile(viewerFile) && (
-                      <>
-                        <button
-                          type="button"
-                          className="sh-act-btn"
-                          onClick={() => openEditFileModal(viewerFile)}
-                        >
-                          Modify / Replace
-                        </button>
-                        <button
-                          type="button"
-                          className="sh-act-btn danger"
-                          onClick={() => requestDeleteFile(viewerFile)}
-                        >
-                          Delete
-                        </button>
-                      </>
-                    )}
-
-                    <button
-                      type="button"
-                      className="sh-act-btn"
-                      disabled={viewerSavingText}
-                      onClick={closeFileViewer}
-                    >
-                      Close
-                    </button>
+                  <div className="sf-prog-track">
+                    <div className="sf-prog-bar dng" style={{ width: `${Math.round((deleteProgress.done / Math.max(1, deleteProgress.total)) * 100)}%` }}></div>
                   </div>
                 </div>
+              )}
 
-                <div className="sh-viewer-stage">
-                  {viewerLoading ? (
-                    <div className="sh-viewer-binary">
-                      <div style={{ fontWeight: 600, fontSize: 14 }}>
-                        Loading file from Firebase Storage...
-                      </div>
-                      <div className="sub" style={{ marginTop: 6 }}>
-                        Streaming &ldquo;{viewerFile.name}&rdquo;
-                      </div>
-                    </div>
-                  ) : viewerError ? (
-                    <div className="sh-viewer-binary">
-                      <div className="er" style={{ margin: '0 auto 14px', maxWidth: 520 }}>
-                        {viewerError}
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="btn g"
-                          onClick={() => void loadFileIntoViewer(viewerFile)}
-                        >
-                          Retry Preview
+              <div className="sf-mf">
+                <button className="sf-btn" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>Cancel</button>
+                <button className="sf-btn dng" disabled={deleteBusy} onClick={() => void handleConfirmDelete()}>
+                  {deleteBusy ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* 4. In-App File Preview Modal */}
+      {viewerFile &&
+        createPortal(
+          <div className="sf-ov show" onClick={() => setViewerFile(null)}>
+            <div className="sf-md w" onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
+                <div>
+                  <h3>{viewerFile.name}</h3>
+                  <p>{formatFileSize(viewerFile.sizeBytes)} · {fdate(viewerFile.createdAt)}</p>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button className="sf-btn sm" onClick={() => void handleDownloadFile(viewerFile)}>Download</button>
+                  <button className="sf-btn sm" onClick={() => setViewerFile(null)}>Close</button>
+                </div>
+              </div>
+
+              {viewerError && <div className="sf-alert" style={{ marginBottom: '12px' }}>⚠️ {viewerError}</div>}
+
+              <div className="sf-pv">
+                {viewerLoading ? (
+                  <div style={{ textAlign: 'center', padding: '50px 0', color: 'var(--sf-mut)' }}>Loading file preview...</div>
+                ) : viewerKind === 'image' && viewerPreviewUrl ? (
+                  <img alt={viewerFile.name} src={viewerPreviewUrl} />
+                ) : viewerKind === 'pdf' && viewerPreviewUrl ? (
+                  <iframe title={viewerFile.name} src={viewerPreviewUrl} />
+                ) : viewerKind === 'video' && viewerPreviewUrl ? (
+                  <video controls src={viewerPreviewUrl} />
+                ) : viewerKind === 'audio' && viewerPreviewUrl ? (
+                  <div style={{ padding: '30px 10px' }}><audio controls src={viewerPreviewUrl} /></div>
+                ) : viewerKind === 'spreadsheet' && viewerSheets.length > 0 ? (
+                  <div>
+                    <div className="sf-tabs">
+                      {viewerSheets.map((sh, idx) => (
+                        <button key={sh.name} className={`sf-btn sm ${viewerSheetIdx === idx ? 'pri' : ''}`} onClick={() => setViewerSheetIdx(idx)}>
+                          {sh.name}
                         </button>
-                        {canManageFile(viewerFile) && (
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => openEditFileModal(viewerFile)}
-                          >
-                            Modify / Replace File
-                          </button>
-                        )}
-                      </div>
+                      ))}
                     </div>
-                  ) : viewerKind === 'image' && viewerPreviewUrl ? (
-                    <div className="sh-viewer-img-wrap">
-                      <img
-                        src={viewerPreviewUrl}
-                        alt={viewerFile.name}
-                        className="sh-viewer-img"
-                        onError={() =>
-                          handleDirectMediaError(
-                            `This image ("${viewerFile.name}") could not be rendered in the browser. Try downloading or re-uploading it.`
-                          )
-                        }
-                      />
+                    <div style={{ overflowX: 'auto' }}>
+                      <table>
+                        <tbody>
+                          {viewerSheets[viewerSheetIdx]?.rows.map((row, rIdx) => (
+                            <tr key={rIdx}>
+                              {row.map((cell, cIdx) => (
+                                rIdx === 0 ? <th key={cIdx}>{cell}</th> : <td key={cIdx}>{cell}</td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
-                  ) : viewerKind === 'pdf' && viewerPreviewUrl ? (
-                    <div>
-                      <iframe
-                        title={viewerFile.name}
-                        src={viewerPreviewUrl}
-                        className="sh-viewer-pdf"
-                      />
-                      <div className="sub" style={{ marginTop: 6, textAlign: 'center' }}>
-                        If your browser blocks embedded PDF display, use the Download button above to
-                        view it locally.
-                      </div>
-                    </div>
-                  ) : viewerKind === 'video' && viewerPreviewUrl ? (
-                    <div className="sh-viewer-img-wrap">
-                      <video
-                        src={viewerPreviewUrl}
-                        controls
-                        preload="metadata"
-                        className="sh-viewer-media"
-                        onError={() =>
-                          handleDirectMediaError(
-                            'This video codec is not supported for inline browser playback. Click Download above to play it locally.'
-                          )
-                        }
-                      />
-                    </div>
-                  ) : viewerKind === 'audio' && viewerPreviewUrl ? (
-                    <div className="sh-viewer-binary">
-                      <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 14 }}>
-                        {viewerFile.name}
-                      </div>
-                      <audio
-                        src={viewerPreviewUrl}
-                        controls
-                        preload="metadata"
-                        style={{ width: 'min(520px, 100%)' }}
-                        onError={() =>
-                          handleDirectMediaError(
-                            'This audio format is not supported for inline playback. Click Download above to play it locally.'
-                          )
-                        }
-                      />
-                    </div>
-                  ) : viewerKind === 'spreadsheet' && viewerSheets.length > 0 ? (
-                    <div>
-                      <div className="sh-sheet-tabs">
-                        {viewerSheets.map((s, idx) => (
-                          <button
-                            key={s.name}
-                            type="button"
-                            className={`sh-sheet-tab${idx === viewerSheetIdx ? ' on' : ''}`}
-                            onClick={() => setViewerSheetIdx(idx)}
-                          >
-                            {s.name} ({s.totalRows} rows)
-                          </button>
-                        ))}
-                      </div>
-                      <div className="sh-sheet-wrap">
-                        <table className="sh-sheet-tbl">
-                          <tbody>
-                            {(viewerSheets[viewerSheetIdx]?.rows || []).map((row, rIdx) => (
-                              <tr key={rIdx}>
-                                {row.map((cell, cIdx) => (
-                                  <td key={cIdx} title={cell}>
-                                    {cell}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      {(viewerSheets[viewerSheetIdx]?.totalRows || 0) > 500 && (
-                        <div className="sub" style={{ marginTop: 8 }}>
-                          Showing first 500 of {viewerSheets[viewerSheetIdx].totalRows} rows. Click
-                          Download above to open the complete workbook locally.
-                        </div>
-                      )}
-                    </div>
-                  ) : viewerKind === 'text' ? (
-                    viewerEditingText ? (
-                      <div>
-                        <textarea
-                          className="sh-viewer-textarea"
-                          value={viewerDraftText}
-                          onChange={(e) => setViewerDraftText(e.target.value)}
-                          disabled={viewerSavingText}
-                          spellCheck={false}
-                        />
-                        {viewerConfirmSaveText && (
-                          <div className="sh-connect-callout" style={{ marginTop: 12, marginBottom: 0 }}>
-                            <div>
-                              <b>Confirm overwriting &ldquo;{viewerFile.name}&rdquo;?</b>
-                              <div className="sub">
-                                This will save your edited content directly to Firebase Storage for
-                                all team members.
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', gap: 8 }}>
-                              <button
-                                type="button"
-                                className="btn g"
-                                disabled={viewerSavingText}
-                                onClick={() => setViewerConfirmSaveText(false)}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                className="btn"
-                                disabled={viewerSavingText}
-                                onClick={() => void handleConfirmSaveInlineText()}
-                              >
-                                {viewerSavingText ? 'Saving...' : 'Confirm & Overwrite'}
-                              </button>
-                            </div>
+                  </div>
+                ) : viewerKind === 'text' ? (
+                  <div>
+                    {canManageFile(viewerFile) && (
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
+                        {!viewerEditingText ? (
+                          <button className="sf-btn sm" onClick={() => setViewerEditingText(true)}>Edit &amp; Save</button>
+                        ) : (
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <button className="sf-btn sm" onClick={() => { setViewerDraftText(viewerText); setViewerEditingText(false); }}>Cancel</button>
+                            <button className="sf-btn sm pri" onClick={() => setViewerConfirmSaveText(true)}>Save to Storage</button>
                           </div>
                         )}
                       </div>
-                    ) : (
-                      <pre className="sh-viewer-pre">{viewerText || '(Empty file)'}</pre>
-                    )
-                  ) : (
-                    <div className="sh-viewer-binary">
-                      <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--tx)' }}>
-                        {viewerFile.name}
-                      </div>
-                      <div className="sub" style={{ marginTop: 6 }}>
-                        In-browser preview is not available for this file format (
-                        {viewerFile.mimeType || 'binary file'}). You can download it directly or
-                        replace it with a newer version right here.
-                      </div>
-                      {viewerFile.description && (
-                        <div style={{ marginTop: 10, fontSize: 13 }}>
-                          <b>Notes:</b> {viewerFile.description}
-                        </div>
-                      )}
-                      <div
-                        style={{
-                          marginTop: 16,
-                          display: 'flex',
-                          gap: 8,
-                          justifyContent: 'center',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        {(viewerFile.allowDownload !== false || canManageFile(viewerFile)) && (
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={downloadingFileId === viewerFile.fileId}
-                            onClick={() => void handleInAppDownload(viewerFile)}
-                          >
-                            {downloadingFileId === viewerFile.fileId
-                              ? 'Downloading...'
-                              : 'Download File'}
-                          </button>
-                        )}
-                        {canManageFile(viewerFile) && (
-                          <button
-                            type="button"
-                            className="btn g"
-                            onClick={() => openEditFileModal(viewerFile)}
-                          >
-                            Modify / Replace File
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="sh-viewer-foot">
-                  <span>
-                    Branch: <b>{viewerFile.branch}</b> · Location: <b>{viewerFile.location}</b> ·
-                    Access: <b>{ACCESS_LABELS[viewerFile.accessScope]}</b>
-                  </span>
-                  <span>
-                    Uploaded {formatDateFromTs(viewerFile.createdAt)}
-                    {viewerFile.description ? ` · ${viewerFile.description}` : ''}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* UPLOAD TO FIREBASE STORAGE MODAL */}
-          {showUploadModal && (
-            <div
-              className="ov"
-              onClick={(e) => {
-                if (e.target === e.currentTarget && !uploading) setShowUploadModal(false);
-              }}
-            >
-              <div className="md" style={{ width: 'min(560px, 100%)' }}>
-                <h3 style={{ marginTop: 0 }}>Upload files to Firebase Storage</h3>
-                <div className="sub" style={{ marginBottom: 12 }}>
-                  Fast, direct resumable uploads into Firebase Storage with no file size or file count limit.
-                </div>
-
-                <div
-                  className="sh-dropzone"
-                  onClick={() => !uploading && fileInputRef.current?.click()}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (!uploading && e.dataTransfer.files?.length) {
-                      handleAddFiles(e.dataTransfer.files);
-                    }
-                  }}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      if (e.target.files?.length) {
-                        handleAddFiles(e.target.files);
-                        e.target.value = '';
-                      }
-                    }}
-                  />
-                  <b>Click to choose files or drag &amp; drop here</b>
-                  <div className="sub">
-                    Any file format · Unlimited file size &amp; count (stored directly in Firebase Storage)
-                  </div>
-                </div>
-
-                {queuedFiles.length > 0 && (
-                  <div className="sh-queue">
-                    {queuedFiles.map((f, idx) => (
-                      <div key={`${f.name}_${f.size}_${idx}`} className="sh-queue-item">
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {f.name} <span className="sub">({formatFileSize(f.size)})</span>
-                        </span>
-                        {!uploading && (
-                          <button
-                            type="button"
-                            className="sh-link-btn danger"
-                            onClick={() =>
-                              setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                          >
-                            Remove
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="fg">
-                  <div>
-                    <label htmlFor="up-fld">Target folder path</label>
-                    <select
-                      id="up-fld"
-                      value={upFolderId}
-                      onChange={(e) => setUpFolderId(e.target.value)}
-                      disabled={uploading}
-                    >
-                      <option value="">Shared Drives (Root)</option>
-                      {visibleFolders.map((fld) => (
-                        <option key={fld.folderId} value={fld.folderId}>
-                          {getFolderPathLabel(fld.folderId)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="up-cat">Category</label>
-                    <select
-                      id="up-cat"
-                      value={upCategory}
-                      onChange={(e) => setUpCategory(e.target.value)}
-                      disabled={uploading}
-                    >
-                      {SHARED_FILE_CATEGORIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="up-br">Branch</label>
-                    <select
-                      id="up-br"
-                      value={upBranch}
-                      onChange={(e) => setUpBranch(e.target.value)}
-                      disabled={uploading}
-                    >
-                      <option value="All">All branches</option>
-                      {branches.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="up-loc">Location</label>
-                    <select
-                      id="up-loc"
-                      value={upLocation}
-                      onChange={(e) => setUpLocation(e.target.value)}
-                      disabled={uploading}
-                    >
-                      <option value="All">All locations</option>
-                      {locations.map((l) => (
-                        <option key={l} value={l}>
-                          {l}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <label htmlFor="up-scope">Who can access in KEJMIN OPS</label>
-                <select
-                  id="up-scope"
-                  value={upScope}
-                  onChange={(e) => setUpScope(e.target.value as ShareAccessScope)}
-                  disabled={uploading}
-                >
-                  <option value="all">All team members (Everyone in KEJMIN OPS)</option>
-                  <option value="branch">Selected Branch only</option>
-                  <option value="location">Selected Location only</option>
-                  <option value="selected">Specific selected employees</option>
-                </select>
-
-                {upScope === 'selected' && (
-                  <div className="sh-emp-picker">
-                    {activeEmployees.map((emp) => (
-                      <label key={emp.empId} className="sh-emp-chk">
-                        <input
-                          type="checkbox"
-                          checked={upAllowedEmpIds.includes(emp.empId)}
-                          onChange={() =>
-                            toggleEmpSelection(emp.empId, upAllowedEmpIds, setUpAllowedEmpIds)
-                          }
-                          disabled={uploading}
-                        />
-                        <span>
-                          {emp.name} <span className="sub">({emp.role})</span>
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-
-                <label htmlFor="up-desc">Description / notes (optional)</label>
-                <input
-                  id="up-desc"
-                  type="text"
-                  maxLength={400}
-                  placeholder="Brief note about this document..."
-                  value={upDescription}
-                  onChange={(e) => setUpDescription(e.target.value)}
-                  disabled={uploading}
-                />
-
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    cursor: 'pointer',
-                    marginTop: 12,
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    style={{ width: 'auto' }}
-                    checked={upAllowDownload}
-                    onChange={(e) => setUpAllowDownload(e.target.checked)}
-                    disabled={uploading}
-                  />
-                  <span style={{ color: 'var(--tx)', fontWeight: 500 }}>
-                    Allow direct Download button for team members
-                  </span>
-                </label>
-
-                {uploadProgress && (
-                  <div style={{ marginTop: 12 }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: 12,
-                        marginBottom: 4,
-                        gap: 8,
-                      }}
-                    >
-                      <span
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        Uploading {uploadProgress.index}/{uploadProgress.total}:{' '}
-                        {uploadProgress.fileName} (
-                        {formatFileSize(uploadProgress.bytesTransferred)} /{' '}
-                        {formatFileSize(uploadProgress.totalBytes)})
-                      </span>
-                      <b>{uploadProgress.percent}%</b>
-                    </div>
-                    <div className="bar">
-                      <i style={{ width: `${uploadProgress.percent}%` }} />
-                    </div>
-                  </div>
-                )}
-
-                {uploadErr && <div className="er">{uploadErr}</div>}
-
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
-                  <button
-                    type="button"
-                    className="btn g"
-                    disabled={uploading}
-                    onClick={() => setShowUploadModal(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={uploading || queuedFiles.length === 0}
-                    onClick={() => void handleStartUpload()}
-                  >
-                    {uploading
-                      ? 'Uploading...'
-                      : `Upload ${queuedFiles.length || ''} file${queuedFiles.length === 1 ? '' : 's'}`}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* CREATE / EDIT / MOVE FOLDER MODAL */}
-          {folderModalMode && (
-            <div
-              className="ov"
-              onClick={(e) => {
-                if (e.target === e.currentTarget && !fldBusy) setFolderModalMode(null);
-              }}
-            >
-              <form className="md" onSubmit={(e) => void handleSaveFolder(e)}>
-                <h3 style={{ marginTop: 0 }}>
-                  {folderModalMode === 'create' ? 'Create Shared Folder' : 'Edit / Move Shared Folder'}
-                </h3>
-
-                <label htmlFor="fld-name">Folder name</label>
-                <input
-                  id="fld-name"
-                  type="text"
-                  maxLength={100}
-                  required
-                  placeholder="e.g. Monthly MIS Reports, Plant 1 SOPs"
-                  value={fldName}
-                  onChange={(e) => setFldName(e.target.value)}
-                  disabled={fldBusy}
-                />
-
-                <label htmlFor="fld-parent">Parent folder path</label>
-                <select
-                  id="fld-parent"
-                  value={fldParentId}
-                  onChange={(e) => setFldParentId(e.target.value)}
-                  disabled={fldBusy}
-                >
-                  <option value="">Shared Drives (Root)</option>
-                  {visibleFolders
-                    .filter((f) => !blockedParentIds.has(f.folderId))
-                    .map((fld) => (
-                      <option key={fld.folderId} value={fld.folderId}>
-                        {getFolderPathLabel(fld.folderId)}
-                      </option>
-                    ))}
-                </select>
-
-                <div className="fg">
-                  <div>
-                    <label htmlFor="fld-br">Branch</label>
-                    <select
-                      id="fld-br"
-                      value={fldBranch}
-                      onChange={(e) => setFldBranch(e.target.value)}
-                      disabled={fldBusy}
-                    >
-                      <option value="All">All branches</option>
-                      {branches.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="fld-loc">Location</label>
-                    <select
-                      id="fld-loc"
-                      value={fldLocation}
-                      onChange={(e) => setFldLocation(e.target.value)}
-                      disabled={fldBusy}
-                    >
-                      <option value="All">All locations</option>
-                      {locations.map((l) => (
-                        <option key={l} value={l}>
-                          {l}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <label htmlFor="fld-scope">Folder access</label>
-                <select
-                  id="fld-scope"
-                  value={fldScope}
-                  onChange={(e) => setFldScope(e.target.value as ShareAccessScope)}
-                  disabled={fldBusy}
-                >
-                  <option value="all">All team members</option>
-                  <option value="branch">Selected Branch only</option>
-                  <option value="location">Selected Location only</option>
-                  <option value="selected">Specific selected employees</option>
-                </select>
-
-                {fldScope === 'selected' && (
-                  <div className="sh-emp-picker">
-                    {activeEmployees.map((emp) => (
-                      <label key={emp.empId} className="sh-emp-chk">
-                        <input
-                          type="checkbox"
-                          checked={fldAllowedEmpIds.includes(emp.empId)}
-                          onChange={() =>
-                            toggleEmpSelection(emp.empId, fldAllowedEmpIds, setFldAllowedEmpIds)
-                          }
-                          disabled={fldBusy}
-                        />
-                        <span>
-                          {emp.name} <span className="sub">({emp.role})</span>
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-
-                <label htmlFor="fld-desc">Description (optional)</label>
-                <input
-                  id="fld-desc"
-                  type="text"
-                  maxLength={300}
-                  placeholder="What files belong in this folder?"
-                  value={fldDescription}
-                  onChange={(e) => setFldDescription(e.target.value)}
-                  disabled={fldBusy}
-                />
-
-                {fldErr && <div className="er">{fldErr}</div>}
-
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
-                  <button
-                    type="button"
-                    className="btn g"
-                    disabled={fldBusy}
-                    onClick={() => setFolderModalMode(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" className="btn" disabled={fldBusy}>
-                    {fldBusy
-                      ? 'Saving...'
-                      : folderModalMode === 'create'
-                      ? 'Create Folder'
-                      : 'Confirm & Save'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* EDIT / MODIFY / REPLACE FILE MODAL */}
-          {editingFile && (
-            <div
-              className="ov"
-              onClick={(e) => {
-                if (e.target === e.currentTarget && !efBusy) setEditingFile(null);
-              }}
-            >
-              <form
-                className="md"
-                style={{ width: 'min(560px, 100%)' }}
-                onSubmit={(e) => void handleSaveEditFile(e)}
-              >
-                <h3 style={{ marginTop: 0 }}>Edit / Modify shared file</h3>
-                <div className="sub" style={{ marginBottom: 8 }}>
-                  Confirming will update this file&apos;s name, folder path, sharing settings
-                  {efReplaceFile ? ', and overwrite the file content in Firebase Storage.' : '.'}
-                </div>
-
-                <label htmlFor="ef-name">File name</label>
-                <input
-                  id="ef-name"
-                  type="text"
-                  maxLength={200}
-                  required
-                  value={efName}
-                  onChange={(e) => setEfName(e.target.value)}
-                  disabled={efBusy}
-                />
-
-                <div className="fg">
-                  <div>
-                    <label htmlFor="ef-fld">Folder path (move file)</label>
-                    <select
-                      id="ef-fld"
-                      value={efFolderId}
-                      onChange={(e) => setEfFolderId(e.target.value)}
-                      disabled={efBusy}
-                    >
-                      <option value="">Shared Drives (Root)</option>
-                      {visibleFolders.map((fld) => (
-                        <option key={fld.folderId} value={fld.folderId}>
-                          {getFolderPathLabel(fld.folderId)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="ef-cat">Category</label>
-                    <select
-                      id="ef-cat"
-                      value={efCategory}
-                      onChange={(e) => setEfCategory(e.target.value)}
-                      disabled={efBusy}
-                    >
-                      {SHARED_FILE_CATEGORIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="ef-br">Branch</label>
-                    <select
-                      id="ef-br"
-                      value={efBranch}
-                      onChange={(e) => setEfBranch(e.target.value)}
-                      disabled={efBusy}
-                    >
-                      <option value="All">All branches</option>
-                      {branches.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="ef-loc">Location</label>
-                    <select
-                      id="ef-loc"
-                      value={efLocation}
-                      onChange={(e) => setEfLocation(e.target.value)}
-                      disabled={efBusy}
-                    >
-                      <option value="All">All locations</option>
-                      {locations.map((l) => (
-                        <option key={l} value={l}>
-                          {l}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Replace / Upload New Version Box */}
-                <div className="sh-replace-box">
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 8,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--tx)' }}>
-                        Replace file content (optional)
-                      </div>
-                      <div className="sub" style={{ fontSize: 11.5 }}>
-                        {efReplaceFile
-                          ? `Selected: ${efReplaceFile.name} (${formatFileSize(efReplaceFile.size)})`
-                          : 'Upload an updated version directly to Firebase Storage (no size limit)'}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input
-                        ref={replaceFileInputRef}
-                        type="file"
-                        style={{ display: 'none' }}
-                        onChange={(e) => {
-                          const picked = e.target.files?.[0] || null;
-                          if (picked) {
-                            setEfReplaceFile(picked);
-                          }
-                          e.target.value = '';
-                        }}
+                    )}
+                    {viewerEditingText ? (
+                      <textarea
+                        className="sf-in sf-w"
+                        style={{ width: '100%', minHeight: '360px', fontFamily: 'monospace', fontSize: '12.5px' }}
+                        value={viewerDraftText}
+                        onChange={(e) => setViewerDraftText(e.target.value)}
                       />
-                      <button
-                        type="button"
-                        className="sh-act-btn"
-                        disabled={efBusy}
-                        onClick={() => replaceFileInputRef.current?.click()}
-                      >
-                        {efReplaceFile ? 'Change File' : 'Choose New Version'}
-                      </button>
-                      {efReplaceFile && (
-                        <button
-                          type="button"
-                          className="sh-act-btn danger"
-                          disabled={efBusy}
-                          onClick={() => setEfReplaceFile(null)}
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
+                    ) : (
+                      <pre>{viewerText}</pre>
+                    )}
                   </div>
-                  {efReplacePct !== null && (
-                    <div style={{ marginTop: 8 }}>
-                      <div className="bar">
-                        <i style={{ width: `${efReplacePct}%` }} />
-                      </div>
+                ) : (
+                  <div className="sf-bin">
+                    <div className="sf-big" style={{ backgroundColor: getFileIconColorAndLabel(viewerFile.name)[0] }}>
+                      {getFileIconColorAndLabel(viewerFile.name)[1]}
                     </div>
-                  )}
-                </div>
-
-                <label htmlFor="ef-scope">Who can access</label>
-                <select
-                  id="ef-scope"
-                  value={efScope}
-                  onChange={(e) => setEfScope(e.target.value as ShareAccessScope)}
-                  disabled={efBusy}
-                >
-                  <option value="all">All team members</option>
-                  <option value="branch">Selected Branch only</option>
-                  <option value="location">Selected Location only</option>
-                  <option value="selected">Specific selected employees</option>
-                </select>
-
-                {efScope === 'selected' && (
-                  <div className="sh-emp-picker">
-                    {activeEmployees.map((emp) => (
-                      <label key={emp.empId} className="sh-emp-chk">
-                        <input
-                          type="checkbox"
-                          checked={efAllowedEmpIds.includes(emp.empId)}
-                          onChange={() =>
-                            toggleEmpSelection(emp.empId, efAllowedEmpIds, setEfAllowedEmpIds)
-                          }
-                          disabled={efBusy}
-                        />
-                        <span>
-                          {emp.name} <span className="sub">({emp.role})</span>
-                        </span>
-                      </label>
-                    ))}
+                    <b>No visual preview available for this file type</b>
+                    <p style={{ marginTop: '4px' }}>{viewerFile.mimeType || 'Binary file'} · {formatFileSize(viewerFile.sizeBytes)}</p>
                   </div>
                 )}
-
-                <label htmlFor="ef-desc">Description</label>
-                <input
-                  id="ef-desc"
-                  type="text"
-                  maxLength={400}
-                  value={efDescription}
-                  onChange={(e) => setEfDescription(e.target.value)}
-                  disabled={efBusy}
-                />
-
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    cursor: 'pointer',
-                    marginTop: 12,
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    style={{ width: 'auto' }}
-                    checked={efAllowDownload}
-                    onChange={(e) => setEfAllowDownload(e.target.checked)}
-                    disabled={efBusy}
-                  />
-                  <span style={{ color: 'var(--tx)', fontWeight: 500 }}>
-                    Allow direct Download button for team members
-                  </span>
-                </label>
-
-                {efErr && <div className="er">{efErr}</div>}
-
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
-                  <button
-                    type="button"
-                    className="btn g"
-                    disabled={efBusy}
-                    onClick={() => setEditingFile(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" className="btn" disabled={efBusy}>
-                    {efBusy
-                      ? 'Saving...'
-                      : efReplaceFile
-                      ? 'Confirm & Replace File'
-                      : 'Confirm & Save'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* EXPLICIT DELETE CONFIRMATION MODAL */}
-          {deleteTarget && (
-            <div
-              className="ov"
-              onClick={(e) => {
-                if (e.target === e.currentTarget && !deleteBusy) setDeleteTarget(null);
-              }}
-            >
-              <div className="md">
-                <h3 style={{ marginTop: 0, color: 'var(--red)' }}>
-                  {deleteTarget.kind === 'file'
-                    ? 'Delete shared file?'
-                    : 'Delete shared folder?'}
-                </h3>
-                <p style={{ marginTop: 8, marginBottom: 12 }}>
-                  Are you sure you want to permanently delete{' '}
-                  <b>
-                    &ldquo;
-                    {deleteTarget.kind === 'file'
-                      ? deleteTarget.file.name
-                      : deleteTarget.folder.name}
-                    &rdquo;
-                  </b>
-                  ? Team members will immediately lose access to it in KEJMIN OPS.
-                </p>
-
-                {deleteErr && <div className="er">{deleteErr}</div>}
-
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 18 }}>
-                  <button
-                    type="button"
-                    className="btn g"
-                    disabled={deleteBusy}
-                    onClick={() => setDeleteTarget(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn r"
-                    style={{ background: 'var(--red)', color: '#fff' }}
-                    disabled={deleteBusy}
-                    onClick={() => void handleConfirmDelete()}
-                  >
-                    {deleteBusy ? 'Deleting...' : 'Confirm Delete'}
-                  </button>
-                </div>
               </div>
+
+              {viewerConfirmSaveText && (
+                <div style={{ marginTop: '12px', padding: '12px', background: 'var(--sf-pri-s)', borderRadius: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>Save modifications to Firebase Storage?</span>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button className="sf-btn sm" onClick={() => setViewerConfirmSaveText(false)}>Cancel</button>
+                    <button className="sf-btn sm pri" disabled={viewerSavingText} onClick={() => void handleSaveTextChanges()}>
+                      {viewerSavingText ? 'Saving...' : 'Confirm Save'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-        </>,
-        document.body
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

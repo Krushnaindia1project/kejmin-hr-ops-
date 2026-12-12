@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="55%" stop-color="#142A6E"/>
+      <stop offset="100%" stop-color="#0B1538"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="104" fill="url(#bg)"/>
+  <rect x="18" y="18" width="476" height="476" rx="88" fill="none" stroke="rgba(147,197,253,0.22)" stroke-width="4"/>
+  <!-- KMPL Emblem Triangle -->
+  <polygon points="256,74 424,398 88,398" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="5" stroke-linejoin="round"/>
+  <!-- Mineral Peaks -->
+  <polygon points="154,322 214,218 256,262 298,218 358,322" fill="#0F172A"/>
+  <polygon points="178,322 214,274 256,312 298,274 334,322" fill="#F8FAFC"/>
+  <!-- Gold Diamonds -->
+  <polygon points="256,126 270,142 256,158 242,142" fill="url(#gold)"/>
+  <polygon points="236,150 250,166 236,182 222,166" fill="url(#gold)"/>
+  <polygon points="276,150 290,166 276,182 262,166" fill="url(#gold)"/>
+  <polygon points="256,174 270,190 256,206 242,190" fill="url(#gold)"/>
+  <polygon points="204,234 222,254 204,274 186,254" fill="url(#gold)"/>
+  <polygon points="308,234 326,254 308,274 290,254" fill="url(#gold)"/>
+  <!-- Baseline -->
+  <line x1="142" y1="334" x2="370" y2="334" stroke="#64748B" stroke-width="6" stroke-linecap="round"/>
+  <!-- KMPL Wordmark -->
+  <text x="256" y="382" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="48" letter-spacing="12" fill="#1E3A8A">KMPL</text>
+  <!-- Bottom Accent Bar -->
+  <rect x="176" y="434" width="160" height="10" rx="5" fill="#EF4444"/>
+</svg>

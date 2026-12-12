@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginViewProps {
   busy: boolean;
@@ -6,8 +7,27 @@ interface LoginViewProps {
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({ busy, onSignIn }) => {
-  const [empId, setEmpId] = useState('');
-  const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(() => {
+    try {
+      return localStorage.getItem('kj_remember') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [empId, setEmpId] = useState(() => {
+    try {
+      return localStorage.getItem('kj_remember') === '1' ? localStorage.getItem('kj_rem_user') || '' : '';
+    } catch {
+      return '';
+    }
+  });
+  const [password, setPassword] = useState(() => {
+    try {
+      return localStorage.getItem('kj_remember') === '1' ? localStorage.getItem('kj_rem_pass') || '' : '';
+    } catch {
+      return '';
+    }
+  });
   const [showPw, setShowPw] = useState(false);
   const [err, setErr] = useState('');
   const [emblemKey, setEmblemKey] = useState(0);
@@ -29,6 +49,19 @@ export const LoginView: React.FC<LoginViewProps> = ({ busy, onSignIn }) => {
     e?.preventDefault();
     if (busy) return;
     setErr('');
+    try {
+      if (rememberMe) {
+        localStorage.setItem('kj_remember', '1');
+        localStorage.setItem('kj_rem_user', empId);
+        localStorage.setItem('kj_rem_pass', password);
+      } else {
+        localStorage.setItem('kj_remember', '0');
+        localStorage.removeItem('kj_rem_user');
+        localStorage.removeItem('kj_rem_pass');
+      }
+    } catch {
+      // ignore storage errors
+    }
     const errorMsg = await onSignIn(empId, password);
     if (errorMsg) {
       setErr(errorMsg);
@@ -465,6 +498,19 @@ export const LoginView: React.FC<LoginViewProps> = ({ busy, onSignIn }) => {
                 </div>
               </div>
 
+              <div className="km-remember" style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '14px 0 16px', fontSize: '13px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  id="rememberMe"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  style={{ width: 'auto', cursor: 'pointer', height: '16px' }}
+                />
+                <label htmlFor="rememberMe" style={{ margin: 0, cursor: 'pointer', fontWeight: 500, color: 'var(--tx)' }}>
+                  Remember me
+                </label>
+              </div>
+
               <button className="km-submit" id="go" type="submit" disabled={busy}>
                 {busy ? 'Signing in...' : 'Sign in'}
                 <span aria-hidden="true">→</span>
@@ -480,6 +526,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ busy, onSignIn }) => {
               <br />
               Designed and developed by <b>Krushna M.</b> &nbsp;|&nbsp; Version 4.0.1.2
             </footer>
+          </div>
+          <div className="km-mobile-install">
+            <PWAInstallButton variant="login" />
           </div>
         </section>
       </main>

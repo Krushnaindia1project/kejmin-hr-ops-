@@ -9,6 +9,7 @@ import {
   UserPrivate,
 } from '../types';
 import { calcAttendanceStats, round1, todayStr } from '../utils/crypto';
+import { useFullscreenMode } from '../utils/fullscreen';
 import {
   formatWhatsAppPhoneDisplay,
   isValidIndianWhatsAppPhone,
@@ -80,6 +81,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   useEffect(() => {
     setPhone(myPrivate?.whatsappPhone || myPrivate?.phone || '');
   }, [myPrivate?.whatsappPhone, myPrivate?.phone]);
+
+  // Fullscreen / Normal mode toggle synced across PC & Tablet screens
+  const { isFullscreen, toggleFullscreen: handleToggleFullscreen } = useFullscreenMode();
 
   const myScores = useMemo(
     () => scoreEvents.filter((ev) => ev.employeeName === me.name),
@@ -531,7 +535,28 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </g>
           </svg>
 
-          <div className="pcov-badge">KEJMIN OPS IDENTITY</div>
+          <div className="pcov-top-right">
+            <div className="pcov-badge">KEJMIN OPS IDENTITY</div>
+            <button
+              type="button"
+              className={`pcov-fs-btn${isFullscreen ? ' is-fs' : ''}`}
+              aria-pressed={isFullscreen}
+              aria-label={isFullscreen ? 'Exit full screen' : 'Enter full screen'}
+              title={isFullscreen ? 'Return to normal screen' : 'Full screen mode'}
+              onClick={() => void handleToggleFullscreen()}
+            >
+              {isFullscreen ? (
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                </svg>
+              )}
+              <span>{isFullscreen ? 'Normal' : 'Full Screen'}</span>
+            </button>
+          </div>
         </div>
         <div className="phd">
           <div className="pav-wrap">

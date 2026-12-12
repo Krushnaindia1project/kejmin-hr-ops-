@@ -384,6 +384,102 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["attachmentId", "ticketId", "name", "type", "size", "cat", "by", "byUid", "at", "data", "orgId", "createdAt"]
+    },
+    "AiKnowledgeSource": {
+      "title": "AiKnowledgeSource",
+      "description": "Metadata for HQ AI Database or Share Folder indexed file/URL source.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "sourceType": { "type": "string", "enum": ["excel", "word", "pdf", "image", "url", "sheet", "text"] },
+        "origin": { "type": "string", "enum": ["hq_ai_db", "shared_folder", "url"] },
+        "sharedFileId": { "type": "string", "maxLength": 64 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "mimeType": { "type": "string", "maxLength": 140 },
+        "sizeBytes": { "type": "number" },
+        "status": { "type": "string", "enum": ["ready", "indexing", "error"] },
+        "chunkCount": { "type": "integer" },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "fileHash": { "type": "string", "maxLength": 128 },
+        "url": { "type": "string", "maxLength": 1500 },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "uploadedByEmpId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "enum": ["kejmin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "sourceType", "origin", "sharedFileId", "fileName", "mimeType", "sizeBytes", "status", "chunkCount", "summary", "fileHash", "url", "uploadedBy", "uploadedByEmpId", "uploadedByUid", "orgId", "createdAt", "updatedAt"]
+    },
+    "AiKnowledgeChunk": {
+      "title": "AiKnowledgeChunk",
+      "description": "Parsed structured text/spreadsheet chunk extracted by backend server for KEJMIN AI retrieval.",
+      "type": "object",
+      "properties": {
+        "chunkId": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sharedFileId": { "type": "string", "maxLength": 64 },
+        "sourceName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "origin": { "type": "string", "enum": ["hq_ai_db", "shared_folder", "url"] },
+        "section": { "type": "string", "maxLength": 120 },
+        "chunkIndex": { "type": "integer" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 12000 },
+        "keywords": { "type": "array", "description": "Bounded search tokens (max 30 strings)" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orgId": { "type": "string", "enum": ["kejmin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chunkId", "sourceId", "sharedFileId", "sourceName", "origin", "section", "chunkIndex", "content", "keywords", "actorUid", "orgId", "createdAt", "updatedAt"]
+    },
+    "AiMemory": {
+      "title": "AiMemory",
+      "description": "Private per-user personal intelligence memory/preference stored across sessions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "empId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "orgId": { "type": "string", "enum": ["kejmin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "empId", "category", "content", "orgId", "createdAt", "updatedAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "Private per-user AI conversation thread persisted across sessions.",
+      "type": "object",
+      "properties": {
+        "convId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "empId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "messages": { "type": "array", "description": "Recent conversation turns (max 60 maps)" },
+        "orgId": { "type": "string", "enum": ["kejmin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["convId", "ownerUid", "empId", "title", "messages", "orgId", "createdAt", "updatedAt"]
+    },
+    "AiAuditLog": {
+      "title": "AiAuditLog",
+      "description": "Immutable append-only log of approved AI write actions.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorRole": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actionType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "orgId": { "type": "string", "enum": ["kejmin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actor", "actorRole", "actorUid", "actionType", "summary", "orgId", "createdAt"]
     }
   },
   "firestore": {
@@ -466,6 +562,26 @@
     "/ticketAttachments/{attachmentId}": {
       "schema": { "$ref": "#/entities/TicketAttachment" },
       "description": "Image and PDF evidence attachments linked to support tickets."
+    },
+    "/aiKnowledgeSources/{sourceId}": {
+      "schema": { "$ref": "#/entities/AiKnowledgeSource" },
+      "description": "Indexed file and URL sources from HQ AI Database and Share Folder."
+    },
+    "/aiKnowledgeChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AiKnowledgeChunk" },
+      "description": "Extracted structured text and spreadsheet chunks ready for KEJMIN AI queries."
+    },
+    "/aiMemories/{memoryId}": {
+      "schema": { "$ref": "#/entities/AiMemory" },
+      "description": "Private per-user saved preferences and personal memories for KEJMIN AI."
+    },
+    "/aiConversations/{convId}": {
+      "schema": { "$ref": "#/entities/AiConversation" },
+      "description": "Private per-user KEJMIN AI chat threads."
+    },
+    "/aiAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AiAuditLog" },
+      "description": "Immutable audit trail of approved AI write actions."
     }
   }
 }
